@@ -73,13 +73,20 @@ bash scripts/build-tauri.sh
 | `cargo check` | 通过 |
 | `cargo test --lib` | 8/8 通过（访问码重定向、origin 规范化、FN ID 规则等） |
 | `npm run build`（tsc + vite） | 通过 |
-| Go 代理 sidecar / MPV 实机播放 | 未验证（需安装 Go 1.24 编译代理、放置 mpv.exe） |
+| Go 代理 sidecar 编译 | 通过（Go 1.24.11，14 MB 二进制） |
+| 代理鉴权协议 | 通过（无 secret → 401，带 secret → 200） |
+| mpv.exe | v0.41.0，官方 fntv-mpv 整合包 |
+| 安装包 | 通过：`FNTV_0.1.0_x64-setup.exe`（46.85 MiB，含代理/mpv/着色器） |
+| 启动冒烟测试 | 通过：应用启动、代理监听 22345、keyring 使用 WinCredential 真实后端 |
+| 真实 NAS 播放 | 未验证（需用户提供 NAS 地址与账号） |
 
 ## 已知限制
 
 - FN Connect OAuth 采用"浏览器授权 + 手动粘贴授权码"流程，未重构原版的 Webview XHR 注入方案
   （WebView2 无 `webRequest.onBeforeSendHeaders` 等价 API，注入方案脆弱）。
-- 构建 `cargo tauri build` 前需先运行 `scripts/build-tauri.sh` 编译 Go 代理并放置 mpv.exe。
-- anime4K 着色器需从 `fntv-mpv-config` 仓库获取后放入 `src-tauri/resources/fntv-mpv/portable_config/scripts/`。
+- 构建前先运行 `scripts/build-tauri.sh`（自动编译 Go 代理 + 下载 mpv 整合包 + 构建）。
+- 仅打包 NSIS：WiX(MSI) 的 codepage 1252 不支持中文产品名，故改用 NSIS（Unicode 支持）。
+- Windows 凭据管理器依赖 keyring 的 `windows-native` feature；缺失时会静默降级为 mock，
+  导致 token 无法持久化——已在 Cargo.toml 中显式开启。
 
 > 注：原 Electron 源码保留在 `src/` 作为契约参考，确认功能对齐后可删除。

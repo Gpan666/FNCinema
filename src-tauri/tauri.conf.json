@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "飞牛影视",
+  "productName": "FNTV",
   "version": "0.1.0",
   "identifier": "com.qiaokes.fntv.tauri",
   "build": {
@@ -32,7 +32,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["msi", "nsis"],
+    "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
     "externalBin": ["binaries/proxy"],
     "resources": ["resources/fntv-mpv"],

@@ -24,7 +24,7 @@ reqwest = { version = "0.12", features = ["json", "cookies", "stream"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
-keyring = "3"
+keyring = { version = "3", features = ["windows-native"] }
 thiserror = "2"
 base64 = "0.22"
 url = "2"
