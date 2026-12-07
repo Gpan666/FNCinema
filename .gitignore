@@ -13,4 +13,11 @@ paly_Full.txt
 play_video.py
 *.exe
 .idea
-.vscode
+.vscode# Tauri 构建产物
+src-tauri/target/
+src-tauri/gen/
+web/dist/
+web/node_modules/
+src-tauri/binaries/*.exe
+src-tauri/binaries/proxy
+src-tauri/binaries/proxy-*

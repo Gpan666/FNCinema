@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "飞牛影视",
+  "version": "0.1.0",
+  "identifier": "com.qiaokes.fntv.tauri",
+  "build": {
+    "beforeDevCommand": "npm --prefix web run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm --prefix web run build",
+    "frontendDist": "../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "飞牛影视",
+        "width": 1400,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "decorations": false,
+        "transparent": false,
+        "center": true,
+        "resizable": true,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": null,
+      "capabilities": ["default"]
+    },
+    "withGlobalTauri": false
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["msi", "nsis"],
+    "icon": ["icons/icon.ico"],
+    "externalBin": ["binaries/proxy"],
+    "copyright": "Copyright (c) 2025 QiaoKes",
+    "category": "Video",
+    "shortDescription": "飞牛影视 Windows 客户端",
+    "longDescription": "飞牛影视第三方桌面客户端，Tauri 2 重构版"
+  }
+}

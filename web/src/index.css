@@ -1,0 +1,37 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  /* 让 Windows 11 Mica 材质透出：内容区背景透明 */
+  background: transparent;
+  color: inherit;
+  font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+}
+
+/* 无边框窗口的自定义标题栏拖拽区 */
+.titlebar {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.titlebar button {
+  -webkit-app-region: no-drag;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.4);
+  border-radius: 6px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
