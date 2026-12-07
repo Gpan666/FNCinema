@@ -1,20 +1,46 @@
 import { useEffect, useState } from "react";
 import Titlebar from "./components/Titlebar";
 import LoginPage from "./components/LoginPage";
-import LibraryPage from "./components/LibraryPage";
 import { api } from "./lib/ipc";
 
 export default function App() {
-  const [loggedIn, setLoggedIn] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [error, setError] = useState("");
 
   useEffect(() => {
+    let cancelled = false;
     api
       .autoLogin()
-      .then((ok) => setLoggedIn(ok))
-      .catch(() => setLoggedIn(false))
-      .finally(() => setChecking(false));
+      .then(async (ok) => {
+        if (cancelled) return;
+        if (!ok) {
+          setChecking(false);
+          return;
+        }
+        try {
+          await api.openWebUI();
+        } catch (e) {
+          if (!cancelled) {
+            setError(String(e));
+            setChecking(false);
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  async function onSuccess() {
+    try {
+      await api.openWebUI();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   return (
     <div className="flex h-full flex-col text-[var(--text-primary,#e5e5e5)]">
@@ -24,10 +50,15 @@ export default function App() {
           <div className="flex h-full items-center justify-center text-sm opacity-60">
             正在恢复会话…
           </div>
-        ) : loggedIn ? (
-          <LibraryPage />
         ) : (
-          <LoginPage onSuccess={() => setLoggedIn(true)} />
+          <>
+            {error && (
+              <p className="mx-auto mt-4 max-w-lg rounded-lg bg-red-500/10 px-4 py-2 text-center text-sm text-red-300">
+                {error}
+              </p>
+            )}
+            <LoginPage onSuccess={onSuccess} />
+          </>
         )}
       </main>
     </div>

@@ -22,7 +22,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
+            let window = app
+                .get_webview_window("webui")
+                .or_else(|| app.get_webview_window("main"));
+            if let Some(window) = window {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
@@ -90,6 +93,8 @@ pub fn run() {
             commands::close_window,
             commands::set_exit_mode,
             commands::get_exit_mode,
+            commands::play_movie,
+            commands::open_web_ui,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {

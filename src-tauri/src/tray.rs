@@ -7,6 +7,11 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 
+fn current_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    app.get_webview_window("webui")
+        .or_else(|| app.get_webview_window("main"))
+}
+
 pub fn setup(app: &AppHandle) -> Result<(), String> {
     let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)
         .map_err(|e| format!("创建托盘菜单失败: {}", e))?;
@@ -29,7 +34,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => {
-                if let Some(w) = app.get_webview_window("main") {
+                if let Some(w) = current_window(app) {
                     let _ = w.show();
                     let _ = w.set_focus();
                 }
@@ -51,7 +56,7 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
             } = event
             {
                 let app = tray.app_handle();
-                if let Some(w) = app.get_webview_window("main") {
+                if let Some(w) = current_window(app) {
                     if w.is_visible().unwrap_or(false) {
                         let _ = w.hide();
                     } else {

@@ -47,6 +47,9 @@ export const api = {
     invoke<Record<string, unknown>>("fn_id_exchange_code", { code, baseUrl }),
   getSavedConfig: () => invoke<SavedConfig>("get_saved_config"),
   clearHistory: () => invoke<void>("clear_history"),
+  openWebUI: () => invoke<void>("open_web_ui"),
+  playMovie: (id: string, sourceIndex = 0) =>
+    invoke<void>("play_movie", { id, sourceIndex }),
   deleteHistoryItem: (domain: string, account: string) =>
     invoke<void>("delete_history_item", { domain, account }),
 
