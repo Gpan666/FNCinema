@@ -53,19 +53,33 @@ bash scripts/build-tauri.sh
 
 ## 迁移进度与已知缺口
 
-已实现：
+已实现（全部 7 项待办已补齐）：
 - Tauri 2 骨架、Mica 材质、单实例、无边框自定义标题栏
 - Go 代理 sidecar 启动/健康检查/有限重启、stdin 传 secret
 - 登录、媒体库列表、播放信息、MPV 起播、进度事件与回传
+- **MPV IPC request_id 分发表**：`oneshot` 路由主动查询响应，`property-change` 走属性缓存，进度节流 15s
+- **自动登录 / 访问码会话**：配置持久化到 `~/.fntv/config.json`，token 存 keyring；
+  访问码验证含 5 次重定向上限、跨主机/降级拒绝、Cookie 注入
+- **FN Connect 登录**：FN ID 检测、OAuth URL 构造、回调 code 提取、授权码换 token
+- **字幕与智能跳过**：外置字幕列表/下载到本地、`get_skip_info` / `set_skip_info` 命令
+- **系统托盘与退出模式**：左键显示/隐藏、右键菜单、minimize/direct 退出模式
+- **凭据持久化**：proxy secret / token 存系统凭据管理器，64 位 hex 与 Go 侧对齐
+- **MPV 配置随包**：`resources/fntv-mpv/portable_config`（mpv.conf / input.conf / 弹幕配置）
 
-待补齐（按优先级）：
-1. **MPV IPC request_id 分发表完整实现**：当前时间查询依赖 `property-change` 缓存，
-   `get_property` 类主动查询需扩展 pending 表订阅（框架已就位，见 `mpv/mod.rs`）。
-2. **自动登录 / Cookie 恢复**：`accessGrant`、`cookie.ts` 的逻辑尚未迁到 Rust。
-3. **FN Connect（FN ID OAuth）登录**：`fnConnect.ts` / `fnid_login.ts` 未迁移。
-4. **字幕下载与智能跳过**：`skipinfo` 代理接口已在 Go 侧，Rust 命令层待接。
-5. **托盘图标与退出模式**：Tauri tray 插件未启用。
-6. **凭据持久化**：当前 secret 用 UUID 临时值，需接入 keyring 与 Go 侧对齐。
-7. **弹幕 / anime4K 着色器**：依赖 MPV portable_config，需随包分发。
+## 验证状态
+
+| 项 | 结果 |
+|---|---|
+| `cargo check` | 通过 |
+| `cargo test --lib` | 8/8 通过（访问码重定向、origin 规范化、FN ID 规则等） |
+| `npm run build`（tsc + vite） | 通过 |
+| Go 代理 sidecar / MPV 实机播放 | 未验证（需安装 Go 1.24 编译代理、放置 mpv.exe） |
+
+## 已知限制
+
+- FN Connect OAuth 采用"浏览器授权 + 手动粘贴授权码"流程，未重构原版的 Webview XHR 注入方案
+  （WebView2 无 `webRequest.onBeforeSendHeaders` 等价 API，注入方案脆弱）。
+- 构建 `cargo tauri build` 前需先运行 `scripts/build-tauri.sh` 编译 Go 代理并放置 mpv.exe。
+- anime4K 着色器需从 `fntv-mpv-config` 仓库获取后放入 `src-tauri/resources/fntv-mpv/portable_config/scripts/`。
 
 > 注：原 Electron 源码保留在 `src/` 作为契约参考，确认功能对齐后可删除。

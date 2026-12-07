@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
@@ -23,11 +23,11 @@ pub struct ProxyManager {
 }
 
 impl ProxyManager {
-    pub fn new() -> Self {
+    pub fn new(secret: String) -> Self {
         Self {
             child: Mutex::new(None),
-            // 生产环境应从 keyring 读取持久化 secret，与 Go 侧 loadOrCreateProxySecret 对齐
-            secret: uuid::Uuid::new_v4().to_string(),
+            // 64 位 hex，由 ConfigStore::proxy_secret() 从 keyring 读取或生成
+            secret,
             shutting_down: AtomicBool::new(false),
             restarts: Mutex::new(0),
         }
@@ -109,14 +109,14 @@ impl ProxyManager {
             return Ok(false);
         }
 
-        let mut count = self.restarts.lock().unwrap();
-        if *count >= MAX_RESTART {
-            return Err(format!("proxy 连续重启 {} 次仍失败，请检查日志", MAX_RESTART));
-        }
-        *count += 1;
-        drop(count);
-
-        let attempt = *self.restarts.lock().unwrap();
+        let attempt = {
+            let mut count = self.restarts.lock().unwrap();
+            if *count >= MAX_RESTART {
+                return Err(format!("proxy 连续重启 {} 次仍失败，请检查日志", MAX_RESTART));
+            }
+            *count += 1;
+            *count
+        };
         tracing::warn!("proxy 不健康，第 {} 次重启", attempt);
         self.shutdown();
         tokio::time::sleep(RESTART_DELAY).await;
@@ -149,7 +149,7 @@ impl ProxyManager {
 
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
-        if let Some(mut child) = self.child.lock().unwrap().take() {
+        if let Some(child) = self.child.lock().unwrap().take() {
             let _ = child.kill();
         }
     }

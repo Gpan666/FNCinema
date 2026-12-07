@@ -35,6 +35,7 @@
     "targets": ["msi", "nsis"],
     "icon": ["icons/icon.ico"],
     "externalBin": ["binaries/proxy"],
+    "resources": ["resources/fntv-mpv"],
     "copyright": "Copyright (c) 2025 QiaoKes",
     "category": "Video",
     "shortDescription": "飞牛影视 Windows 客户端",
