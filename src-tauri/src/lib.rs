@@ -10,6 +10,7 @@ mod mpv;
 mod proxy;
 mod state;
 mod tray;
+mod webui;
 
 use state::AppState;
 
@@ -46,15 +47,75 @@ pub fn run() {
                 }
             }
 
+            // Web UI 窗口（承载官方页面）：必须在 setup 阶段创建，
+            // 运行时创建会阻塞主线程。
+            if let Err(e) = webui::create_window(app.handle()) {
+                tracing::error!("Web UI 窗口创建失败: {}", e);
+            }
+
             // 启动 Go 代理 sidecar（健康检查 + stdin 传 secret + 崩溃重启）
             let state = app.state::<Arc<AppState>>();
             let app_handle = app.handle().clone();
             let state_clone = state.inner().clone();
+            let state_for_proxy = state_clone.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = state_clone.proxy.start(&app_handle).await {
+                if let Err(e) = state_for_proxy.proxy.start(&app_handle).await {
                     tracing::error!("Go 代理启动失败: {}", e);
                 }
             });
+
+            // 播放进度回传 NAS（对齐原版 handlers/plugins/media.ts 的 PROGRESS 分支）
+            {
+                let state = state_clone.clone();
+                let handler_state = state.clone();
+                state.mpv.set_progress_handler(Arc::new(move |status: crate::mpv::PlayStatus| {
+                    let state = handler_state.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let Some((base, token)) = state.session() else {
+                            return;
+                        };
+                        let client = state.client();
+                        let info: crate::fapi::ApiResponse<serde_json::Value> = match client
+                            .post_json(
+                                &base,
+                                "/v/api/v1/play/info",
+                                &token,
+                                &serde_json::json!({ "item_guid": status.item_guid }),
+                            )
+                            .await
+                        {
+                            Ok(resp) => resp,
+                            Err(e) => {
+                                tracing::warn!("回传进度时获取播放信息失败: {}", e);
+                                return;
+                            }
+                        };
+                        let Some(info) = info.data else { return };
+                        let play_link = url::Url::parse(&base)
+                            .ok()
+                            .and_then(|u| u.host_str().map(|h| h.to_string()))
+                            .unwrap_or_default();
+                        let body = serde_json::json!({
+                            "item_guid": status.item_guid,
+                            "media_guid": info["media_guid"],
+                            "video_guid": info["video_guid"],
+                            "audio_guid": info["audio_guid"],
+                            "subtitle_guid": info["subtitle_guid"],
+                            "play_link": play_link,
+                            "ts": status.ts,
+                            "duration": status.duration,
+                        });
+                        let _ = client
+                            .post_json::<_, serde_json::Value>(
+                                &base,
+                                "/v/api/v1/play/record",
+                                &token,
+                                &body,
+                            )
+                            .await;
+                    });
+                }));
+            }
 
             // 系统托盘
             if let Err(e) = tray::setup(app.handle()) {
@@ -95,9 +156,17 @@ pub fn run() {
             commands::get_exit_mode,
             commands::play_movie,
             commands::open_web_ui,
+            commands::get_webui_context,
+            commands::logout,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
+                // Web UI 窗口关闭时隐藏到托盘，避免整个界面消失
+                if window.label() == "webui" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 // 退出模式为 minimize 时隐藏到托盘（对齐原 getExitMode）
                 if let Some(state) = window.try_state::<Arc<AppState>>() {
                     let mode = state.config.read().exit_mode.unwrap_or_else(|| "direct".to_string());

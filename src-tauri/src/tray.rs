@@ -15,11 +15,13 @@ fn current_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 pub fn setup(app: &AppHandle) -> Result<(), String> {
     let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)
         .map_err(|e| format!("创建托盘菜单失败: {}", e))?;
+    let logout = MenuItem::with_id(app, "logout", "退出登录", true, None::<&str>)
+        .map_err(|e| format!("创建托盘菜单失败: {}", e))?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)
         .map_err(|e| format!("创建托盘菜单失败: {}", e))?;
     let separator = PredefinedMenuItem::separator(app)
         .map_err(|e| format!("创建分隔符失败: {}", e))?;
-    let menu = Menu::with_items(app, &[&show, &separator, &quit])
+    let menu = Menu::with_items(app, &[&show, &logout, &separator, &quit])
         .map_err(|e| format!("创建托盘菜单失败: {}", e))?;
 
     let icon = app
@@ -37,6 +39,25 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
                 if let Some(w) = current_window(app) {
                     let _ = w.show();
                     let _ = w.set_focus();
+                }
+            }
+            "logout" => {
+                if let Some(state) = app.try_state::<Arc<AppState>>() {
+                    let _ = state.config.clear_session();
+                    *state.token.lock().unwrap() = None;
+                    *state.base_url.lock().unwrap() = None;
+                }
+                if let Some(webui) = app.get_webview_window("webui") {
+                    let _ = webui.hide();
+                }
+                if let Some(main) = app.get_webview_window("main") {
+                    if let Ok(base) = main.url() {
+                        if let Ok(target) = base.join("index.html") {
+                            let _ = main.navigate(target);
+                        }
+                    }
+                    let _ = main.show();
+                    let _ = main.set_focus();
                 }
             }
             "quit" => {

@@ -52,4 +52,11 @@ impl AppState {
         let token = self.token.lock().unwrap().clone()?;
         Some((url, token))
     }
+
+    /// 带访问码 Cookie 的 API 客户端（访问码场景下接口需要该 Cookie）。
+    pub fn client(&self) -> FnClient {
+        let base = self.base_url.lock().unwrap().clone().unwrap_or_default();
+        let cookie = self.grants.get(&base);
+        FnClient::with_cookie(if cookie.is_empty() { None } else { Some(cookie) })
+    }
 }

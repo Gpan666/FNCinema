@@ -20,11 +20,10 @@ export default function App() {
         try {
           await api.openWebUI();
         } catch (e) {
-          if (!cancelled) {
-            setError(String(e));
-            setChecking(false);
-          }
+          if (!cancelled) setError(String(e));
         }
+        // main 窗口始终保留可用的登录表单，作为 Web UI 加载失败时的兜底
+        if (!cancelled) setChecking(false);
       })
       .catch(() => {
         if (!cancelled) setChecking(false);

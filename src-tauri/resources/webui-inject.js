@@ -1,23 +1,19 @@
 /*
  * 飞牛影视 Web UI 注入脚本（Tauri 版）
  * 对应原 Electron 版 src/preload/index.ts + plugins/playMaskButton.ts + plugins/titlebar.ts。
- * 由 open_web_ui 命令替换占位符后，作为 WebviewWindow 的 initialization_script 注入。
+ * 由 webui.rs 以 initialization_script 注入，对每个文档（含导航后的远程文档）生效。
  *
- * 目标：直接加载官方 Web UI（保留海报、侧边栏、全部页面），只接管播放与窗口控制。
+ * 流程：
+ *   1. 向 Rust 取 { token, domain }；
+ *   2. 若当前文档没有登录态 Cookie，则写入 Cookie 并重新进入 /v；
+ *   3. 已有登录态时接管播放按钮（调用 play_movie）与窗口控制。
  */
-(function () {
+(async function () {
   'use strict';
 
-  var TOKEN = '__FNTV_TOKEN__';
-  var DOMAIN = '__FNTV_DOMAIN__';
-
-  // 原版通过 persist:fntv 的 Cookie 维持 Web UI 登录态；WebView2 侧用 document.cookie 等价恢复。
-  if (TOKEN && TOKEN.indexOf('__FNTV_') !== 0 && /^https?:/.test(location.protocol)) {
-    try {
-      document.cookie = 'Trim-MC-token=' + TOKEN + '; path=/; SameSite=Lax';
-      document.cookie = 'mode=relay; path=/; SameSite=Lax';
-    } catch (e) {}
-  }
+  // 仅处理远程 Web UI 文档；本地占位页与 iframe 不处理。
+  if (!/^https?:$/.test(location.protocol)) return;
+  if (window.top !== window) return;
 
   function invoke(cmd, args) {
     var internals = window.__TAURI_INTERNALS__;
@@ -27,8 +23,41 @@
     return internals.invoke(cmd, args || {});
   }
 
-  // iframe 只负责渲染，不重复注入标题栏/播放接管。
-  if (window.top !== window) return;
+  var ctx = null;
+  try {
+    ctx = await invoke('get_webui_context');
+  } catch (e) {
+    console.error('[FNTV] 读取上下文失败:', e);
+    return;
+  }
+  if (!ctx || !ctx.token || !ctx.domain) return;
+
+  var token = ctx.token;
+  var domain = String(ctx.domain).replace(/\/+$/, '');
+
+  // 只在服务器域内处理；本地占位页的跳转由 Rust 侧 navigate 负责
+  var serverHost;
+  try {
+    serverHost = new URL(domain).host;
+  } catch (e) {
+    return;
+  }
+  if (location.host !== serverHost) return;
+
+  /* ---------------- 登录态恢复 ---------------- */
+
+  function hasTokenCookie() {
+    return /(?:^|;\s*)Trim-MC-token=/.test(document.cookie);
+  }
+
+  var hadCookie = hasTokenCookie();
+  document.cookie = 'Trim-MC-token=' + token + '; path=/; SameSite=Lax';
+  document.cookie = 'mode=relay; path=/; SameSite=Lax';
+  if (!hadCookie) {
+    // 首次进入没有登录态，回到首页重新加载，请求便会带上 Cookie
+    location.replace(domain + '/v');
+    return;
+  }
 
   /* ---------------- GUID 解析（移植 playTarget.ts） ---------------- */
 
@@ -150,17 +179,21 @@
   }
 
   function isCardPlayButton(button) {
-    if (button.dataset.fntvDetailIntercepted === 'true') return false;
     var className = typeof button.className === 'string' ? button.className.toLowerCase() : '';
     if (className.indexOf('play-mask') >= 0 || className.indexOf('playmask') >= 0) return true;
     return !!button.closest('[class*="poster" i], [class*="card" i], a[href]');
   }
 
+  function isDetailPage() {
+    return /movie|episode|other|video|detail|play/i.test(location.pathname);
+  }
+
   function managedButton(target) {
     var button = findSemanticPlayButton(target);
     if (!button) return null;
-    if (button.dataset.fntvDetailIntercepted === 'true') return button;
-    return isCardPlayButton(button) ? button : null;
+    if (isCardPlayButton(button)) return button;
+    // 详情页的"播放"按钮：从当前地址取 GUID
+    return isDetailPage() ? button : null;
   }
 
   function suppress(event) {
@@ -173,9 +206,12 @@
   var handled = null;
 
   function playManaged(button) {
-    var detail = button.dataset.fntvDetailIntercepted === 'true';
+    var detail = !isCardPlayButton(button);
     var guid = detail ? findItemGuid(null) : findItemGuid(button);
-    if (!guid) return;
+    if (!guid) {
+      console.error('[FNTV] 未能识别播放项 GUID');
+      return;
+    }
     var sourceIndex = detail ? getSelectedSourceIndex() : 0;
     invoke('play_movie', { id: guid, sourceIndex: sourceIndex }).catch(function (err) {
       console.error('[FNTV] 播放失败:', err);
@@ -211,54 +247,4 @@
     playManaged(button);
   }, true);
 
-  /* ---------------- 自定义标题栏（移植 titlebar.ts） ---------------- */
-
-  function injectTitlebar() {
-    if (document.getElementById('fntv-titlebar')) return;
-
-    var bar = document.createElement('div');
-    bar.id = 'fntv-titlebar';
-    bar.style.cssText = [
-      'height:32px', 'width:100vw', 'background:transparent',
-      '-webkit-app-region:drag', 'position:fixed', 'top:0', 'left:0',
-      'z-index:99999', 'display:flex', 'justify-content:flex-end',
-      'align-items:center'
-    ].join(';');
-
-    var controls = document.createElement('div');
-    controls.style.cssText = '-webkit-app-region:no-drag;display:flex;gap:2px;padding-right:4px';
-
-    function addButton(id, label, color, cmd) {
-      var btn = document.createElement('button');
-      btn.id = id;
-      btn.title = label;
-      btn.style.cssText = [
-        'background:transparent', 'border:none', 'width:34px', 'height:32px',
-        'display:flex', 'align-items:center', 'justify-content:center',
-        'cursor:pointer', 'border-radius:4px', 'color:' + color, 'font-size:15px'
-      ].join(';');
-      btn.textContent = label;
-      btn.addEventListener('mouseenter', function () { btn.style.background = 'rgba(127,127,127,0.25)'; });
-      btn.addEventListener('mouseleave', function () { btn.style.background = 'transparent'; });
-      btn.addEventListener('click', function () {
-        invoke(cmd).catch(function (err) { console.error('[FNTV] 窗口控制失败:', err); });
-      });
-      controls.appendChild(btn);
-    }
-
-    addButton('fntv-min-btn', '\u2013', '#bbb', 'minimize_window');
-    addButton('fntv-max-btn', '\u25a1', '#bbb', 'maximize_window');
-    addButton('fntv-close-btn', '\u00d7', '#e81123', 'close_window');
-
-    bar.appendChild(controls);
-    (document.body || document.documentElement).appendChild(bar);
-    document.body.style.paddingTop = '8px';
-    document.documentElement.style.overflowY = 'hidden';
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', injectTitlebar);
-  } else {
-    injectTitlebar();
-  }
 })();

@@ -264,13 +264,24 @@ pub async fn play(
         .collect();
 
     let headers = format!("X-FNTV-Proxy-Secret: {}", state.proxy.secret());
-    let mpv_dir = app
+    let resource_dir = app
         .path()
         .resource_dir()
-        .map(|p| p.join("third_party").join("fntv-mpv").to_string_lossy().to_string())
+        .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    state.mpv.play(&app, urls, item_guids, start_index, &headers, &mpv_dir).await
+    state.mpv
+        .play(
+            &app,
+            urls,
+            item_guids,
+            start_index,
+            &headers,
+            &resource_dir,
+            Vec::new(),
+            0,
+        )
+        .await
 }
 
 #[tauri::command]
@@ -416,15 +427,17 @@ pub struct PlayMovieRequest {
 /// 对齐原 Electron 版 handlers/plugins/media.ts 的 startPlayback。
 #[tauri::command]
 pub async fn play_movie(
-    request: PlayMovieRequest,
+    id: String,
+    source_index: usize,
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
+    let request = PlayMovieRequest { id, source_index };
     let state = state.inner().clone();
     let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let client = state.client();
 
-    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
-        .fapi
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = client
         .post_json(
             &base,
             "/v/api/v1/play/info",
@@ -443,7 +456,7 @@ pub async fn play_movie(
     let mut guids: Vec<String> = Vec::new();
     if kind == "Episode" && !parent_guid.is_empty() {
         let path = format!("/v/api/v1/episode/list/{}", parent_guid);
-        if let Ok(list_resp) = state.fapi.get_json::<serde_json::Value>(&base, &path, &token).await {
+        if let Ok(list_resp) = client.get_json::<serde_json::Value>(&base, &path, &token).await {
             if let Some(data) = list_resp.data {
                 let list = data
                     .as_array()
@@ -458,8 +471,7 @@ pub async fn play_movie(
             }
         }
     } else if kind == "Video" && !parent_guid.is_empty() {
-        if let Ok(list) = state
-            .fapi
+        if let Ok(list) = client
             .list_items(&base, &token, parent_guid, "sort_title", "ASC")
             .await
         {
@@ -503,39 +515,131 @@ pub async fn play_movie(
         .collect();
 
     let headers = format!("X-FNTV-Proxy-Secret: {}", state.proxy.secret());
-    let mpv_dir = app
+    tracing::info!("播放 URL: {}", urls.get(start_index).cloned().unwrap_or_default());
+    let resource_dir = app
         .path()
         .resource_dir()
-        .map(|p| p.join("third_party").join("fntv-mpv").to_string_lossy().to_string())
+        .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    state.mpv.play(&app, urls, guids, start_index, &headers, &mpv_dir).await
+    // 外置字幕：下载后交给 MPV 加载
+    state.subtitles.cleanup_if_needed();
+    let sub_files = match state.subtitles.list(&client, &base, &token, &item_guid).await {
+        Ok(subs) if !subs.is_empty() => state.subtitles.download(&client, &base, &token, &subs).await,
+        _ => Vec::new(),
+    };
+
+    // 起始位置：续播进度（智能跳过片头由 MPV 的 smart_skip 插件负责）。
+    // 进度越界（超过时长）时从头播放，避免 MPV 立即 EOF。
+    let duration = info["item"]["duration"].as_u64().unwrap_or(0);
+    let resume_ts = info["ts"].as_u64().unwrap_or(0);
+    let mut start_seconds = resume_ts;
+    if duration == 0 || start_seconds + 30 >= duration {
+        start_seconds = 0;
+    }
+    tracing::info!(
+        "播放会话: session={} items={} start_index={} start_seconds={} duration={} resource_dir={} url={}",
+        &session[..session.len().min(8)],
+        guids.len(),
+        start_index,
+        start_seconds,
+        duration,
+        resource_dir,
+        urls.get(start_index).cloned().unwrap_or_default()
+    );
+
+    state
+        .mpv
+        .play(
+            &app,
+            urls,
+            guids,
+            start_index,
+            &headers,
+            &resource_dir,
+            sub_files,
+            start_seconds,
+        )
+        .await
 }
 
 /// 登录成功后打开官方 Web UI 窗口，并注入登录态 Cookie、播放接管与标题栏。
 #[tauri::command]
 pub fn open_web_ui(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let (base, _token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
     let url = format!("{}/v", base.trim_end_matches('/'));
     let parsed = url::Url::parse(&url).map_err(|e| format!("服务器地址无效: {}", e))?;
 
-    let script = include_str!("../../resources/webui-inject.js")
-        .replace("__FNTV_TOKEN__", &token)
-        .replace("__FNTV_DOMAIN__", &base);
+    let window = app
+        .get_webview_window("webui")
+        .ok_or_else(|| "Web UI 窗口未就绪".to_string())?;
+    let _ = window.show();
+    let _ = window.set_focus();
 
-    if let Some(old) = app.get_webview_window("webui") {
-        let _ = old.destroy();
+    // 优先用页面内跳转（绕开 Tauri 对外部 URL 的导航限制），失败再退回原生导航
+    let js = format!(
+        "window.location.href = {};",
+        serde_json::to_string(url.as_str()).unwrap_or_else(|_| format!("\"{}\"", url))
+    );
+    if window.eval(&js).is_err() {
+        let _ = window.navigate(parsed.clone());
     }
-    tauri::WebviewWindowBuilder::new(&app, "webui", tauri::WebviewUrl::External(parsed))
-        .title("飞牛影视")
-        .initialization_script(&script)
-        .resizable(true)
-        .center()
-        .build()
-        .map_err(|e| format!("打开 Web UI 失败: {}", e))?;
+    tracing::info!("打开 Web UI: {}", url);
+
+    // 兜底：4 秒后仍未跳到服务器页就把登录窗口显示回来，避免只剩白屏
+    let host = parsed.host_str().unwrap_or_default().to_string();
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        let Some(webui) = app_handle.get_webview_window("webui") else {
+            return;
+        };
+        let loaded = webui
+            .url()
+            .map(|u| u.host_str() == Some(host.as_str()))
+            .unwrap_or(false);
+        if !loaded {
+            tracing::warn!("Web UI 未加载成功，回退显示登录窗口");
+            if let Some(main) = app_handle.get_webview_window("main") {
+                let _ = main.show();
+                let _ = main.set_focus();
+            }
+        }
+    });
 
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.hide();
+    }
+    Ok(())
+}
+
+/// 供注入脚本读取当前会话信息（token + 服务器地址）。
+#[tauri::command]
+pub fn get_webui_context(state: State<'_, Arc<AppState>>) -> serde_json::Value {
+    match state.session() {
+        Some((base, token)) => serde_json::json!({ "domain": base, "token": token }),
+        None => serde_json::json!({ "domain": "", "token": "" }),
+    }
+}
+
+/// 退出登录：清除凭据并回到登录页。
+#[tauri::command]
+pub fn logout(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.config.clear_session()?;
+    *state.token.lock().unwrap() = None;
+    *state.base_url.lock().unwrap() = None;
+
+    if let Some(webui) = app.get_webview_window("webui") {
+        let _ = webui.hide();
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        if let Ok(base) = main.url() {
+            if let Ok(target) = base.join("index.html") {
+                let _ = main.navigate(target);
+            }
+        }
+        let _ = main.show();
+        let _ = main.set_focus();
     }
     Ok(())
 }

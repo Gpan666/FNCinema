@@ -1,0 +1,37 @@
+[[permission]]
+identifier = "allow-app-commands"
+description = "允许 Web UI 页面调用应用自定义命令（播放接管、窗口控制、会话信息）"
+commands.allow = [
+    "play_movie",
+    "get_webui_context",
+    "open_web_ui",
+    "logout",
+    "minimize_window",
+    "maximize_window",
+    "close_window",
+    "stop_playback",
+    "get_playback_status",
+    "seek",
+    "report_progress",
+    "list_items",
+    "get_play_info",
+    "get_user_info",
+    "list_subtitles",
+    "download_subtitles",
+    "get_skip_info",
+    "set_skip_info",
+    "get_sys_config",
+    "get_proxy_status",
+    "get_saved_config",
+    "save_config",
+    "clear_history",
+    "delete_history_item",
+    "add_history_item",
+    "auto_login",
+    "login",
+    "fn_id_login_url",
+    "fn_id_extract_code",
+    "fn_id_exchange_code",
+    "set_exit_mode",
+    "get_exit_mode"
+]

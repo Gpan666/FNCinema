@@ -8,13 +8,16 @@
 //! IPC 响应分发的坑：get_property 的 "success" 响应与 property-change 事件
 //! 走同一条管道。所有带 request_id 的响应必须由分发表路由回对应的 oneshot，
 //! 不能假设下一条就是自己的响应。
+//!
+//! 进程启动的关键坑：必须自己接管 stdout/stderr（丢弃或落文件）。
+//! 若沿用继承的管道且无人读取，MPV 输出写满缓冲区后会永久阻塞，
+//! 表现为既不播放也不建立 IPC。
 
-use serde::Serialize as _;
 use std::collections::HashMap;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter};
-use tauri_plugin_shell::ShellExt;
+use tauri::{AppHandle, Emitter, Manager};
 
 const PROGRESS_THROTTLE_MS: u64 = 15_000;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -31,6 +34,9 @@ pub struct PlayStatus {
 type PendingMap = Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<serde_json::Value>>>>;
 type CmdSender = tokio::sync::mpsc::UnboundedSender<String>;
 type StatusMap = Arc<Mutex<Option<PlayStatus>>>;
+type ChildSlot = Arc<Mutex<Option<Child>>>;
+/// 播放进度回调：用于把进度回传飞牛服务器
+pub type ProgressHandler = Arc<dyn Fn(PlayStatus) + Send + Sync>;
 
 pub struct MpvManager {
     running: AtomicBool,
@@ -40,6 +46,8 @@ pub struct MpvManager {
     item_guids: Mutex<Vec<String>>,
     /// 最近一次进度快照，供 get_playback_status 查询
     last_status: StatusMap,
+    progress_handler: Mutex<Option<ProgressHandler>>,
+    child: ChildSlot,
 }
 
 impl MpvManager {
@@ -51,7 +59,14 @@ impl MpvManager {
             cmd_tx: Arc::new(Mutex::new(None)),
             item_guids: Mutex::new(Vec::new()),
             last_status: Arc::new(Mutex::new(None)),
+            progress_handler: Mutex::new(None),
+            child: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// 注册进度回调（回传 NAS 用）
+    pub fn set_progress_handler(&self, handler: ProgressHandler) {
+        *self.progress_handler.lock().unwrap() = Some(handler);
     }
 
     pub fn is_playing(&self) -> bool {
@@ -63,6 +78,7 @@ impl MpvManager {
     }
 
     /// 启动 MPV 播放。urls 与 item_guids 一一对应。
+    #[allow(clippy::too_many_arguments)]
     pub async fn play(
         &self,
         app: &AppHandle,
@@ -70,7 +86,9 @@ impl MpvManager {
         item_guids: Vec<String>,
         start_index: usize,
         headers: &str,
-        mpv_dir: &str,
+        resource_dir: &str,
+        sub_files: Vec<String>,
+        start_seconds: u64,
     ) -> Result<(), String> {
         if urls.is_empty() || urls.len() != item_guids.len() {
             return Err("播放列表为空或 URL 与 GUID 数量不匹配".to_string());
@@ -82,16 +100,16 @@ impl MpvManager {
         *self.item_guids.lock().unwrap() = item_guids.clone();
         *self.last_status.lock().unwrap() = None;
 
-        let mpv_path = resolve_mpv_path(mpv_dir);
-        let config_dir = std::path::Path::new(mpv_dir).join("portable_config");
+        let (mpv_path, config_dir) = resolve_mpv_path(resource_dir);
         let pipe_name = format!(r"\\.\pipe\fntv-mpv-{}", uuid::Uuid::new_v4());
-        let playlist_path = write_m3u8(&urls)?;
+        let playlist_path = write_m3u(&urls)?;
 
         let mut args: Vec<String> = vec![
             format!("--input-ipc-server={}", pipe_name),
             "--vo=gpu".to_string(),
             "--hwdec=auto-safe".to_string(),
             "--force-window=yes".to_string(),
+            "--msg-level=all=warn".to_string(),
             format!("--http-header-fields={}", headers),
         ];
         if config_dir.exists() {
@@ -100,16 +118,27 @@ impl MpvManager {
         if start_index > 0 {
             args.push(format!("--playlist-start={}", start_index));
         }
+        for sub in &sub_files {
+            args.push(format!("--sub-file={}", sub));
+        }
+        if start_seconds > 0 {
+            args.push(format!("--start={}", start_seconds));
+        }
         args.push(playlist_path.clone());
 
-        let (rx, _child) = app
-            .shell()
-            .command(&mpv_path)
+        // 自己接管 stdio，避免管道写满导致 MPV 阻塞
+        let mut command = Command::new(&mpv_path);
+        command
             .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let child = command
             .spawn()
-            .map_err(|e| format!("spawn mpv 失败: {}", e))?;
-        // _child 默认 kill_on_drop=false，MPV 随 IPC quit 自行退出。
+            .map_err(|e| format!("启动 MPV 失败: {}", e))?;
 
+        let child_slot = self.child.clone();
+        *child_slot.lock().unwrap() = Some(child);
         self.running.store(true, Ordering::SeqCst);
 
         let app = app.clone();
@@ -118,17 +147,19 @@ impl MpvManager {
         let cmd_slot = self.cmd_tx.clone();
         let running = Arc::new(AtomicBool::new(true));
         let last_status = self.last_status.clone();
+        let handler = self.progress_handler.lock().unwrap().clone();
 
         tauri::async_runtime::spawn(async move {
             let result = ipc_loop(
                 app.clone(),
-                rx,
                 pipe_name,
                 guids,
                 pending,
                 cmd_slot,
                 running,
                 last_status,
+                handler,
+                child_slot,
             )
             .await;
             if let Err(e) = result {
@@ -167,7 +198,7 @@ impl MpvManager {
         result
     }
 
-    async fn get_property(&self, name: &str) -> Result<serde_json::Value, String> {
+    pub async fn get_property(&self, name: &str) -> Result<serde_json::Value, String> {
         let resp = self
             .command(serde_json::json!({ "command": ["get_property", name] }))
             .await?;
@@ -203,6 +234,11 @@ impl MpvManager {
         if let Some(tx) = self.cmd_tx.lock().unwrap().as_ref() {
             let _ = tx.send(serde_json::json!({ "command": ["quit"] }).to_string());
         }
+        // IPC 不可用时兜底强杀
+        if let Some(mut child) = self.child.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         self.item_guids.lock().unwrap().clear();
     }
 
@@ -215,32 +251,50 @@ impl MpvManager {
     }
 }
 
-fn resolve_mpv_path(mpv_dir: &str) -> std::path::PathBuf {
-    if !mpv_dir.is_empty() {
-        let p = std::path::Path::new(mpv_dir).join("mpv.exe");
-        if p.exists() {
-            return p;
+fn resolve_mpv_path(resource_dir: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    // 打包后资源目录结构随 Tauri 版本不同，这里逐个候选目录探测
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if !resource_dir.is_empty() {
+        let root = std::path::Path::new(resource_dir);
+        candidates.push(root.join("third_party").join("fntv-mpv"));
+        candidates.push(root.join("fntv-mpv"));
+        candidates.push(root.join("resources").join("fntv-mpv"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("third_party").join("fntv-mpv"));
+            candidates.push(dir.join("fntv-mpv"));
+            candidates.push(dir.join("resources").join("fntv-mpv"));
         }
     }
-    let exe = std::env::current_exe().expect("无法取得当前可执行文件目录");
-    let dir = exe.parent().expect("无法取得程序目录");
-    let candidate = dir.join("third_party").join("fntv-mpv").join("mpv.exe");
-    if candidate.exists() {
-        candidate
-    } else {
-        std::path::PathBuf::from("mpv.exe")
+
+    for dir in candidates {
+        let exe = dir.join("mpv.exe");
+        if exe.exists() {
+            return (exe, dir.join("portable_config"));
+        }
     }
+    (
+        std::path::PathBuf::from("mpv.exe"),
+        std::path::PathBuf::from("portable_config"),
+    )
 }
 
-fn write_m3u8(urls: &[String]) -> Result<String, String> {
-    let path = std::env::temp_dir().join(format!("fntv-mpv-{}.m3u8", uuid::Uuid::new_v4()));
+/// 写 M3U 播放列表。扩展名必须是 .m3u：MPV 会把 .m3u8 按 HLS 解析，普通列表无法加载。
+fn write_m3u(urls: &[String]) -> Result<String, String> {
+    let path = std::env::temp_dir().join(format!("fntv-mpv-{}.m3u", uuid::Uuid::new_v4()));
     let mut content = String::from("#EXTM3U\n");
     for url in urls {
         content.push_str("#EXTINF:-1,fntv\n");
         content.push_str(url);
         content.push('\n');
     }
-    std::fs::write(&path, content).map_err(|e| format!("写入播放列表失败: {}", e))?;
+    std::fs::write(&path, &content).map_err(|e| format!("写入播放列表失败: {}", e))?;
+    // 保留一份固定名称，便于排查播放问题
+    let _ = std::fs::write(
+        std::env::temp_dir().join("fntv-mpv-latest.m3u"),
+        &content,
+    );
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -248,27 +302,35 @@ fn write_m3u8(urls: &[String]) -> Result<String, String> {
 #[allow(clippy::too_many_arguments)]
 async fn ipc_loop(
     app: AppHandle,
-    mut rx: tauri::async_runtime::Receiver<tauri_plugin_shell::process::CommandEvent>,
     pipe_name: String,
     item_guids: Vec<String>,
     pending: PendingMap,
     cmd_slot: Arc<Mutex<Option<CmdSender>>>,
     running: Arc<AtomicBool>,
     last_status: StatusMap,
+    handler: Option<ProgressHandler>,
+    child_slot: ChildSlot,
 ) -> Result<(), String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::windows::named_pipe::ClientOptions;
 
-    // named pipe 建立有竞态，ERROR_PIPE_BUSY(231) 时重试
+    // MPV 启动需要时间（加载 portable_config 脚本），pipe 可能尚未创建。
+    // 期间统一重试，避免错过 IPC 就绪时机。
+    let mut attempts: u32 = 0;
     let client = loop {
         match ClientOptions::new().open(&pipe_name) {
             Ok(c) => break c,
-            Err(e) if e.raw_os_error() == Some(231) => {
+            Err(e) if attempts < 150 => {
+                if attempts % 10 == 0 {
+                    tracing::debug!("等待 MPV IPC 就绪 ({} 次): {}", attempts, e);
+                }
+                attempts += 1;
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
             Err(e) => return Err(format!("连接 MPV IPC 失败: {}", e)),
         }
     };
+    tracing::info!("MPV IPC 已连接");
     let (reader, mut writer) = tokio::io::split(client);
 
     // 命令写端：独立 mpsc，避免与读循环争用 writer
@@ -289,6 +351,7 @@ async fn ipc_loop(
         std::time::Instant::now() - std::time::Duration::from_millis(PROGRESS_THROTTLE_MS);
     let mut line = String::new();
     let mut reader = BufReader::new(reader);
+    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(500));
 
     loop {
         tokio::select! {
@@ -297,10 +360,22 @@ async fn ipc_loop(
                     tracing::warn!("写 IPC 命令失败: {}", e);
                 }
             }
-            Some(event) = rx.recv() => {
-                if let tauri_plugin_shell::process::CommandEvent::Terminated(p) = event {
-                    tracing::info!("MPV 进程退出: code={:?}", p.code);
-                    let _ = app.emit("mpv-exited", p.code);
+            _ = ticker.tick() => {
+                // 检测 MPV 进程是否已退出
+                let exited = {
+                    let mut guard = child_slot.lock().unwrap();
+                    match guard.as_mut() {
+                        Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                        None => true,
+                    }
+                };
+                if exited {
+                    tracing::info!("MPV 进程已退出");
+                    let _ = app.emit("mpv-exited", 0i32);
+                    // 播放结束后刷新 Web UI，使进度与续播状态更新
+                    if let Some(window) = app.get_webview_window("webui") {
+                        let _ = window.reload();
+                    }
                     break;
                 }
             }
@@ -359,7 +434,10 @@ async fn ipc_loop(
                             percentage: ((ts / duration) * 100.0).floor() as u32,
                         };
                         *last_status.lock().unwrap() = Some(status.clone());
-                        let _ = app.emit("mpv-progress", status);
+                        let _ = app.emit("mpv-progress", status.clone());
+                        if let Some(handler) = handler.as_ref() {
+                            handler(status);
+                        }
                         last_report = std::time::Instant::now();
                     }
                     _ => {}
@@ -379,13 +457,14 @@ async fn ipc_loop(
 #[allow(clippy::too_many_arguments)]
 async fn ipc_loop(
     _app: AppHandle,
-    _rx: tauri::async_runtime::Receiver<tauri_plugin_shell::process::CommandEvent>,
     _pipe_name: String,
     _item_guids: Vec<String>,
     _pending: PendingMap,
     _cmd_slot: Arc<Mutex<Option<CmdSender>>>,
     _running: Arc<AtomicBool>,
     _last_status: StatusMap,
+    _handler: Option<ProgressHandler>,
+    _child_slot: ChildSlot,
 ) -> Result<(), String> {
     Err("MPV IPC 当前仅实现 Windows named pipe".to_string())
 }

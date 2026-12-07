@@ -122,8 +122,19 @@ impl ConfigStore {
         Some(token)
     }
 
-    pub fn set_secret(&self, key: &str, value: &str) -> Result<(), String> {
-        keyring::Entry::new(KEYRING_SERVICE, key)
+    /// 清除登录信息（token 从 keyring 删除，其余字段清空）。
+    pub fn clear_session(&self) -> Result<(), String> {
+        if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, "token") {
+            let _ = entry.delete_credential();
+        }
+        let mut cfg = self.read();
+        cfg.account = None;
+        cfg.domain = None;
+        cfg.access_code = None;
+        self.write(&cfg)
+    }
+
+    pub fn set_secret(&self, key: &str, value: &str) -> Result<(), String> {        keyring::Entry::new(KEYRING_SERVICE, key)
             .map_err(|e| format!("打开凭据存储失败: {}", e))?
             .set_password(value)
             .map_err(|e| format!("保存凭据失败: {}", e))

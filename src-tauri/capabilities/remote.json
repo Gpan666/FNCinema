@@ -4,9 +4,10 @@
   "description": "允许飞牛影视官方 Web UI 页面调用播放接管与窗口控制命令",
   "windows": ["webui"],
   "remote": {
-    "urls": ["http://*", "http://*:*", "https://*", "https://*:*"]
+    "urls": ["http://*/*", "http://*:*/*", "https://*/*", "https://*:*/*"]
   },
   "permissions": [
+    "allow-app-commands",
     "core:window:allow-minimize",
     "core:window:allow-maximize",
     "core:window:allow-unmaximize",
