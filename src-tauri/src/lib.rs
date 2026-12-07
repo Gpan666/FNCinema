@@ -184,6 +184,15 @@ pub fn run() {
             }
             _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("Tauri 应用启动失败");
+        .build(tauri::generate_context!())
+        .expect("Tauri 应用启动失败")
+        .run(|app_handle, event| {
+            // 应用真正退出时收尾：结束代理 sidecar 与 MPV，避免残留后台进程
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                    state.proxy.shutdown();
+                    state.mpv.stop();
+                }
+            }
+        });
 }

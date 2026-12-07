@@ -205,3 +205,10 @@ impl ProxyManager {
         )
     }
 }
+
+impl Drop for ProxyManager {
+    /// 进程退出（含正常析构路径）时结束代理，避免残留孤儿进程占住端口
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
