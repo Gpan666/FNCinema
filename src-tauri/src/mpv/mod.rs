@@ -100,19 +100,28 @@ impl MpvManager {
         *self.item_guids.lock().unwrap() = item_guids.clone();
         *self.last_status.lock().unwrap() = None;
 
-        let (mpv_path, config_dir) = resolve_mpv_path(resource_dir);
+        // 同一时间只允许一个 MPV 实例，避免旧窗口残留
+        if self.is_playing() {
+            self.stop();
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+
+        let mpv = resolve_mpv(resource_dir);
+        let mpv_path = mpv.exe.clone();
         let pipe_name = format!(r"\\.\pipe\fntv-mpv-{}", uuid::Uuid::new_v4());
         let playlist_path = write_m3u(&urls)?;
 
+        // 参数与原仓库 media.ts 保持一致（force-window=immediate / border=no / network-timeout）。
+        // 不再覆盖 vo / hwdec / msg-level，交给 portable_config 的 mpv.conf 决定。
         let mut args: Vec<String> = vec![
             format!("--input-ipc-server={}", pipe_name),
-            "--vo=gpu".to_string(),
-            "--hwdec=auto-safe".to_string(),
-            "--force-window=yes".to_string(),
-            "--msg-level=all=warn".to_string(),
+            "--force-window=immediate".to_string(),
+            "--border=no".to_string(),
+            "--network-timeout=180".to_string(),
+            "--volume=100".to_string(),
             format!("--http-header-fields={}", headers),
         ];
-        if config_dir.exists() {
+        if let Some(config_dir) = mpv.config_dir.as_ref() {
             args.push(format!("--config-dir={}", config_dir.to_string_lossy()));
         }
         if start_index > 0 {
@@ -133,6 +142,7 @@ impl MpvManager {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        tracing::info!("启动 MPV: {:?} {:?}", mpv_path, args);
         let child = command
             .spawn()
             .map_err(|e| format!("启动 MPV 失败: {}", e))?;
@@ -251,8 +261,15 @@ impl MpvManager {
     }
 }
 
-fn resolve_mpv_path(resource_dir: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    // 打包后资源目录结构随 Tauri 版本不同，这里逐个候选目录探测
+struct MpvPaths {
+    exe: std::path::PathBuf,
+    /// 实际传给 --config-dir 的配置目录（用户目录，可写）
+    config_dir: Option<std::path::PathBuf>,
+}
+
+/// 定位内置 MPV，并把随包的 portable_config 同步到用户目录。
+/// 与原仓库一致：配置写到 %APPDATA%\mpv，避免往安装目录写入运行时状态。
+fn resolve_mpv(resource_dir: &str) -> MpvPaths {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if !resource_dir.is_empty() {
         let root = std::path::Path::new(resource_dir);
@@ -271,13 +288,55 @@ fn resolve_mpv_path(resource_dir: &str) -> (std::path::PathBuf, std::path::PathB
     for dir in candidates {
         let exe = dir.join("mpv.exe");
         if exe.exists() {
-            return (exe, dir.join("portable_config"));
+            let bundled_config = dir.join("portable_config");
+            let config_dir = prepare_user_config(&bundled_config);
+            tracing::info!(
+                "MPV 路径: {:?}，配置目录: {:?}",
+                exe,
+                config_dir.clone().unwrap_or_else(|| bundled_config.clone())
+            );
+            return MpvPaths { exe, config_dir };
         }
     }
-    (
-        std::path::PathBuf::from("mpv.exe"),
-        std::path::PathBuf::from("portable_config"),
-    )
+
+    tracing::error!("未找到内置 MPV，回退到 PATH 中的 mpv.exe");
+    MpvPaths {
+        exe: std::path::PathBuf::from("mpv.exe"),
+        config_dir: None,
+    }
+}
+
+/// 把随包配置同步到 %APPDATA%\mpv（只补齐缺失文件，不覆盖用户改动）。
+fn prepare_user_config(bundled: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !bundled.exists() {
+        return None;
+    }
+    let base = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    let user_dir = base.join("mpv");
+    if let Err(e) = copy_missing(bundled, &user_dir) {
+        tracing::warn!("同步 MPV 配置失败，直接使用随包配置: {}", e);
+        return Some(bundled.to_path_buf());
+    }
+    Some(user_dir)
+}
+
+fn copy_missing(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    if !dst.exists() {
+        std::fs::create_dir_all(dst)?;
+    }
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_missing(&entry.path(), &target)?;
+        } else if !target.exists() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 /// 写 M3U 播放列表。扩展名必须是 .m3u：MPV 会把 .m3u8 按 HLS 解析，普通列表无法加载。
@@ -372,10 +431,8 @@ async fn ipc_loop(
                 if exited {
                     tracing::info!("MPV 进程已退出");
                     let _ = app.emit("mpv-exited", 0i32);
-                    // 播放结束后刷新 Web UI，使进度与续播状态更新
-                    if let Some(window) = app.get_webview_window("webui") {
-                        let _ = window.reload();
-                    }
+                    // 不 reload Web UI：若停留在播放页会触发内置播放器自动播放，
+                    // 导致 MPV 被反复拉起。进度已回传服务器，页面下次导航时自然刷新。
                     break;
                 }
             }

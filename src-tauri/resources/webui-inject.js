@@ -205,6 +205,56 @@
   var pressed = null;
   var handled = null;
 
+  /* ---------------- MPV 唯一播放器：内置播放器一律接管 ---------------- */
+
+  // 同一部影片 30 秒内只拉起一次 MPV，避免点击接管与页面接管重复启动
+  var playGuard = window.__fntvPlayGuard || (window.__fntvPlayGuard = { guid: '', ts: 0 });
+
+  function launchMpv(guid, sourceIndex) {
+    var now = Date.now();
+    if (guid && guid === playGuard.guid && now - playGuard.ts < 30000) return;
+    playGuard.guid = guid;
+    playGuard.ts = now;
+    invoke('play_movie', { id: guid, sourceIndex: sourceIndex || 0 }).catch(function (err) {
+      console.error('[FNTV] 拉起 MPV 失败:', err);
+    });
+  }
+
+  // 只接管"真正的播放器"：大尺寸 + 时长超过 3 分钟（预告片/花絮不受影响）
+  function isPlayerVideo(video) {
+    if (!video || video.tagName !== 'VIDEO') return false;
+    var w = video.clientWidth || video.videoWidth || 0;
+    var h = video.clientHeight || video.videoHeight || 0;
+    if (w < 480 || h < 260) return false;
+    var d = video.duration;
+    if (isFinite(d)) return d > 180;
+    return !video.muted;
+  }
+
+  function takeOverPlayer(video) {
+    if (!isPlayerVideo(video)) return;
+    if (video.dataset.fntvTakenOver === '1') return;
+    video.dataset.fntvTakenOver = '1';
+    try { video.pause(); } catch (e) {}
+    try { video.removeAttribute('src'); video.load(); } catch (e) {}
+    var guid = findItemGuid(null);
+    if (guid) launchMpv(guid, getSelectedSourceIndex());
+    // 不停留在内置播放页：退回详情页，播放交给 MPV
+    setTimeout(function () {
+      if (history.length > 1) history.back();
+      else location.replace(domain + '/v');
+    }, 80);
+  }
+
+  document.addEventListener('play', function (e) { takeOverPlayer(e.target); }, true);
+  document.addEventListener('playing', function (e) { takeOverPlayer(e.target); }, true);
+  setInterval(function () {
+    var videos = document.querySelectorAll('video');
+    for (var i = 0; i < videos.length; i += 1) {
+      if (!videos[i].paused && videos[i].currentTime > 0) takeOverPlayer(videos[i]);
+    }
+  }, 1000);
+
   function playManaged(button) {
     var detail = !isCardPlayButton(button);
     var guid = detail ? findItemGuid(null) : findItemGuid(button);
@@ -213,9 +263,7 @@
       return;
     }
     var sourceIndex = detail ? getSelectedSourceIndex() : 0;
-    invoke('play_movie', { id: guid, sourceIndex: sourceIndex }).catch(function (err) {
-      console.error('[FNTV] 播放失败:', err);
-    });
+    launchMpv(guid, sourceIndex);
   }
 
   document.addEventListener('pointerdown', function (e) {
