@@ -88,5 +88,12 @@ bash scripts/build-tauri.sh
 - 仅打包 NSIS：WiX(MSI) 的 codepage 1252 不支持中文产品名，故改用 NSIS（Unicode 支持）。
 - Windows 凭据管理器依赖 keyring 的 `windows-native` feature；缺失时会静默降级为 mock，
   导致 token 无法持久化——已在 Cargo.toml 中显式开启。
+- **飞牛 API 签名（Authx）**：所有请求必须带 `Authx` 头，算法为
+  `MD5(api_key_url_nonce_timestamp_MD5(bodyJson)_api_secret)`；GET 用空串 MD5，
+  POST body 需注入 `nonce` 并对**实际发送的 body 字符串**签名。原版常量在
+  `src/modules/fn_api/request.ts`，Rust 实现在 `fapi/mod.rs::gen_authx`。
+- **响应格式**：服务器返回 `{code, msg, data}`（code==0 成功），原版包装成
+  `{success, data}`。Rust 的 `ApiResponse` 自定义 Deserialize 同时兼容两种。
+- **默认端口**：飞牛影视 5666，登录框未填端口时自动补 `:5666`。
 
 > 注：原 Electron 源码保留在 `src/` 作为契约参考，确认功能对齐后可删除。

@@ -2,6 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: dark;
+  --text-primary: #f3f3f3;
+  --text-muted: rgba(255, 255, 255, 0.62);
+  --surface: rgba(32, 32, 36, 0.86);
+  --border: rgba(255, 255, 255, 0.14);
+}
+
 html,
 body,
 #root {
@@ -11,9 +19,9 @@ body,
 }
 
 body {
-  /* 让 Windows 11 Mica 材质透出：内容区背景透明 */
-  background: transparent;
-  color: inherit;
+  /* 半透明深色：Mica 透出，同时保证浅色字有足够对比度 */
+  background: linear-gradient(160deg, rgba(24, 26, 32, 0.92), rgba(16, 18, 24, 0.96));
+  color: var(--text-primary);
   font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
 }
 
@@ -26,11 +34,20 @@ body {
   -webkit-app-region: no-drag;
 }
 
+/* 表单控件在深色背景下的可读性 */
+input {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
+}
+input::placeholder {
+  color: var(--text-muted);
+}
+
 ::-webkit-scrollbar {
   width: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.4);
+  background: rgba(255, 255, 255, 0.22);
   border-radius: 6px;
   border: 2px solid transparent;
   background-clip: content-box;

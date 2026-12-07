@@ -27,6 +27,7 @@ uuid = { version = "1", features = ["v4"] }
 keyring = { version = "3", features = ["windows-native"] }
 thiserror = "2"
 base64 = "0.22"
+md5 = "0.7"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]

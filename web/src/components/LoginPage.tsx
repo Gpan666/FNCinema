@@ -23,6 +23,11 @@ export default function LoginPage({ onSuccess }: Props) {
     e.preventDefault();
     setError("");
     setBusy(true);
+    // 防止后端异常时按钮永久卡在"处理中"
+    const timeout = setTimeout(() => {
+      setBusy(false);
+      setError("登录超时，请检查服务器地址和端口（默认 5666）");
+    }, 20000);
     try {
       if (isFnId) {
         // FN Connect OAuth：打开系统浏览器让用户授权，再回来粘授权码
@@ -31,12 +36,24 @@ export default function LoginPage({ onSuccess }: Props) {
         setError("已在浏览器打开 FN Connect，请在下方粘贴授权码完成登录");
         return;
       }
-      const url = baseUrl.startsWith("http") ? baseUrl : `http://${baseUrl}`;
+      let url = baseUrl.trim();
+      if (!url.startsWith("http")) url = `http://${url}`;
+      // 未指定端口时默认飞牛影视 5666
+      try {
+        const parsed = new URL(url);
+        if (!parsed.port) {
+          parsed.port = "5666";
+          url = parsed.origin;
+        }
+      } catch {
+        /* 交给后端报错 */
+      }
       await api.login(url, username, password, accessCode.trim());
       onSuccess();
     } catch (err) {
       setError(String(err));
     } finally {
+      clearTimeout(timeout);
       setBusy(false);
     }
   }
@@ -71,7 +88,7 @@ export default function LoginPage({ onSuccess }: Props) {
           <input
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder="192.168.1.10:8000 或 FN ID"
+            placeholder="192.168.5.219:5666 或 FN ID"
             className="w-full rounded-lg border border-white/10 bg-white/5 px-3 py-2 outline-none focus:border-sky-500"
           />
         </label>
