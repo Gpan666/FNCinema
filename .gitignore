@@ -13,7 +13,9 @@ paly_Full.txt
 play_video.py
 *.exe
 .idea
-.vscode# Tauri 构建产物
+.vscode
+
+# Tauri 构建产物
 src-tauri/target/
 src-tauri/gen/
 web/dist/
@@ -21,3 +23,9 @@ web/node_modules/
 src-tauri/binaries/*.exe
 src-tauri/binaries/proxy
 src-tauri/binaries/proxy-*
+
+# 构建安装包需要预编译的 Go 代理 sidecar，必须入库
+!src-tauri/binaries/proxy-x86_64-pc-windows-msvc.exe
+
+# 本地调试脚本
+scripts/cdp-*.mjs

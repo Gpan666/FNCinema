@@ -1,70 +1,131 @@
 import { useEffect, useState } from "react";
-import { api, onProgress, type PlayStatus } from "../lib/ipc";
+import { api, type LibraryInfo, type MediaItem } from "../lib/ipc";
+import type { Route } from "../lib/routes";
+import { EmptyState, GridSkeleton, PosterCard } from "./cards";
 
-interface MediaItem {
-  guid: string;
-  name?: string;
+interface Props {
+  ancestorGuid?: string;
   title?: string;
-  type?: string;
+  onNavigate: (route: Route) => void;
 }
 
-export default function LibraryPage() {
+export default function LibraryPage({ ancestorGuid, title, onNavigate }: Props) {
   const [items, setItems] = useState<MediaItem[]>([]);
+  const [libraries, setLibraries] = useState<LibraryInfo[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [progress, setProgress] = useState<PlayStatus | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     api
-      .listItems("")
+      .libraryList()
       .then((data) => {
-        const arr = (data as { items?: MediaItem[]; list?: MediaItem[] })?.items
-          ?? (data as { list?: MediaItem[] })?.list
-          ?? [];
-        setItems(arr);
+        if (!cancelled) setLibraries(data.libraries ?? []);
       })
-      .catch((e) => setError(String(e)));
-
-    const unlisten = onProgress((status) => {
-      setProgress(status);
-      api.reportProgress(status).catch(console.error);
-    });
+      .catch(() => {});
     return () => {
-      unlisten.then((f) => f());
+      cancelled = true;
     };
   }, []);
 
-  function play(item: MediaItem) {
-    api.play([item.guid], 0).catch((e) => setError(String(e)));
-  }
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    api
+      .libraryItems(ancestorGuid)
+      .then((data) => {
+        if (cancelled) return;
+        // ancestor_guid 过滤会连同剧集一起返回，这里只保留顶层影片/剧集
+        const list = (data.list ?? []).filter((item) =>
+          ["TV", "Movie", "Video"].includes(item.type),
+        );
+        setItems(list);
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setError(String(e));
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ancestorGuid]);
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-center justify-between px-6 py-4">
-        <h2 className="text-xl font-medium">媒体库</h2>
-        {progress && (
-          <span className="text-xs opacity-60">
-            播放 {progress.itemGuid} · {progress.percentage}%
-          </span>
-        )}
+    <div className="px-10 pb-16 pt-[76px]">
+      <header className="mb-5">
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-[26px] font-bold tracking-tight text-white/95">
+            {title ?? "媒体库"}
+          </h1>
+          <span className="text-[12px] text-white/30">{items.length} 部</span>
+        </div>
+        <p className="mt-1.5 text-[12.5px] text-white/35">
+          {ancestorGuid ? "该分类下的全部影片与剧集" : "媒体库中的全部影片与剧集"}
+        </p>
       </header>
 
-      {error && <p className="px-6 text-sm text-red-400">{error}</p>}
-
-      <div className="grid flex-1 grid-cols-fill-180 gap-4 overflow-auto px-6 pb-6">
-        {items.map((item) => (
+      <div className="no-scrollbar mb-7 flex gap-2 overflow-x-auto pb-1">
+        <button
+          onClick={() => onNavigate({ name: "library" })}
+          className={`shrink-0 rounded-full px-3.5 py-1.5 text-[12px] transition ${
+            !ancestorGuid
+              ? "bg-white text-black"
+              : "bg-white/[0.06] text-white/50 hover:bg-white/[0.12] hover:text-white/80"
+          }`}
+        >
+          全部
+        </button>
+        {libraries.map((lib) => (
           <button
-            key={item.guid}
-            onClick={() => play(item)}
-            className="flex h-40 flex-col justify-end rounded-xl border border-white/10 bg-white/5 p-4 text-left transition hover:border-sky-500 hover:bg-white/10"
+            key={lib.guid}
+            onClick={() =>
+              onNavigate({ name: "library", guid: lib.guid, title: lib.title })
+            }
+            className={`flex shrink-0 items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px] transition ${
+              ancestorGuid === lib.guid
+                ? "bg-white text-black"
+                : "bg-white/[0.06] text-white/50 hover:bg-white/[0.12] hover:text-white/80"
+            }`}
           >
-            <span className="text-sm font-medium">{item.name ?? item.title ?? item.guid}</span>
-            <span className="text-xs opacity-50">{item.type ?? "媒体"}</span>
+            {lib.title}
+            <span
+              className={`text-[10px] ${
+                ancestorGuid === lib.guid ? "text-black/45" : "text-white/25"
+              }`}
+            >
+              {lib.count ?? 0}
+            </span>
           </button>
         ))}
-        {items.length === 0 && !error && (
-          <p className="col-span-full text-center text-sm opacity-50">媒体库为空</p>
-        )}
       </div>
+
+      {error && (
+        <div className="mb-5 rounded-lg bg-red-500/10 px-4 py-2.5 text-[12px] text-red-300">
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <GridSkeleton count={14} />
+      ) : items.length > 0 ? (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(152px,1fr))] gap-x-4 gap-y-8">
+          {items.map((item) => (
+            <PosterCard
+              key={item.guid}
+              item={item}
+              onOpen={() => onNavigate({ name: "detail", guid: item.guid })}
+            />
+          ))}
+        </div>
+      ) : (
+        <EmptyState
+          title="这个媒体库还是空的"
+          hint="在飞牛影视管理端完成扫描与刮削后，内容会自动出现在这里。"
+        />
+      )}
     </div>
   );
 }

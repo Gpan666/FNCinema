@@ -228,6 +228,57 @@ impl FnClient {
         token: &str,
         body: &B,
     ) -> Result<ApiResponse<T>, String> {
+        self.send_json(reqwest::Method::POST, base, path, token, body)
+            .await
+    }
+
+    pub async fn put_json<B: Serialize, T: for<'de> Deserialize<'de>>(
+        &self,
+        base: &str,
+        path: &str,
+        token: &str,
+        body: &B,
+    ) -> Result<ApiResponse<T>, String> {
+        self.send_json(reqwest::Method::PUT, base, path, token, body)
+            .await
+    }
+
+    pub async fn delete_json<B: Serialize, T: for<'de> Deserialize<'de>>(
+        &self,
+        base: &str,
+        path: &str,
+        token: &str,
+        body: &B,
+    ) -> Result<ApiResponse<T>, String> {
+        self.send_json(reqwest::Method::DELETE, base, path, token, body)
+            .await
+    }
+
+    /// 不带请求体的 DELETE（如删除媒体库）。
+    pub async fn delete_no_body<T: for<'de> Deserialize<'de>>(
+        &self,
+        base: &str,
+        path: &str,
+        token: &str,
+    ) -> Result<ApiResponse<T>, String> {
+        let builder = self.apply_headers(self.http.delete(Self::url(base, path)), token, path, "");
+        let resp = builder
+            .send()
+            .await
+            .map_err(|e| format!("DELETE {} 失败: {}", path, e))?;
+        let text = resp.text().await.map_err(|e| format!("读取 {} 响应失败: {}", path, e))?;
+        serde_json::from_str(&text)
+            .map_err(|e| format!("解析 {} 响应失败: {}", path, e))
+    }
+
+    async fn send_json<B: Serialize, T: for<'de> Deserialize<'de>>(
+        &self,
+        method: reqwest::Method,
+        base: &str,
+        path: &str,
+        token: &str,
+        body: &B,
+    ) -> Result<ApiResponse<T>, String> {
         // 注入 nonce（对齐原版 POST/PUT 防重放）
         let mut value = serde_json::to_value(body)
             .map_err(|e| format!("序列化请求体失败: {}", e))?;
@@ -235,14 +286,75 @@ impl FnClient {
             obj.insert("nonce".into(), serde_json::json!(random_digits()));
         }
         let body_json = value.to_string();
-        let builder = self.apply_headers(self.http.post(Self::url(base, path)), token, path, &body_json);
+        let builder = self.apply_headers(
+            self.http.request(method.clone(), Self::url(base, path)),
+            token,
+            path,
+            &body_json,
+        );
         let resp = builder
             .header("Content-Type", "application/json")
             .body(body_json)
             .send()
             .await
-            .map_err(|e| format!("POST {} 失败: {}", path, e))?;
+            .map_err(|e| format!("{} {} 失败: {}", method, path, e))?;
         let text = resp.text().await.map_err(|e| format!("读取 {} 响应失败: {}", path, e))?;
+        serde_json::from_str(&text)
+            .map_err(|e| format!("解析 {} 响应失败: {}", path, e))
+    }
+
+    /// 带查询参数的 GET。
+    /// 官方 Web UI 的签名对 GET 使用「按键名排序后的原始键值串」作为 body 摘要，
+    /// 因此这里单独实现，避免搜索接口返回 invalid sign。
+    pub async fn get_json_query<T: for<'de> Deserialize<'de>>(
+        &self,
+        base: &str,
+        path: &str,
+        token: &str,
+        query: &[(&str, &str)],
+    ) -> Result<ApiResponse<T>, String> {
+        let mut pairs: Vec<(String, String)> = query
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        let sign_body = pairs
+            .iter()
+            .map(|(k, v)| format!("{}={}", k, v))
+            .collect::<Vec<_>>()
+            .join("&");
+        let query_string = {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            for (k, v) in &pairs {
+                serializer.append_pair(k, v);
+            }
+            serializer.finish()
+        };
+        let full_path = if query_string.is_empty() {
+            path.to_string()
+        } else {
+            format!("{}?{}", path, query_string)
+        };
+
+        let builder = self.apply_headers(
+            self.http.get(Self::url(base, &full_path)),
+            token,
+            path,
+            &sign_body,
+        );
+        let resp = builder
+            .send()
+            .await
+            .map_err(|e| format!("GET {} 失败: {}", path, e))?;
+        let text = resp.text().await.map_err(|e| format!("读取 {} 响应失败: {}", path, e))?;
+        if !text.trim_start().starts_with('{') {
+            return Ok(ApiResponse {
+                success: false,
+                code: -1,
+                message: "非 JSON 响应".to_string(),
+                data: None,
+            });
+        }
         serde_json::from_str(&text)
             .map_err(|e| format!("解析 {} 响应失败: {}", path, e))
     }

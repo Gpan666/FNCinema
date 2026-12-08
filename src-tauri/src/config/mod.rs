@@ -20,6 +20,10 @@ pub struct Config {
     pub hide_original_play_button: Option<bool>,
     pub nas_proxy_enabled: Option<bool>,
     pub exit_mode: Option<String>,
+    /// TMDB API Key（v3 key 或 v4 Bearer Token）
+    pub tmdb_api_key: Option<String>,
+    /// 访问 TMDB 时使用的代理，例如 http://192.168.5.219:7890
+    pub tmdb_proxy: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

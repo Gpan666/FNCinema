@@ -7,14 +7,10 @@
 
 ```
 fntv-electron/
-├── src/                      # 原 Electron 源码（保留作功能契约参考，不参与构建）
-│   ├── main/                 # 原 Node 主进程逻辑
-│   ├── modules/
-│   │   ├── proxy/            # Go 代理源码 —— 直接复用，编译为 sidecar
-│   │   ├── players/          # MPV 播放器抽象（契约来源）
-│   │   └── fn_api/           # 飞牛 API 端点定义（契约来源）
-│   └── preload/              # DOM 劫持逻辑（已废弃，不再套壳网页）
-├── src-tauri/                # 新增：Rust 后端
+├── src/                      # 仅保留 Go 代理源码（旧 Electron 代码已清理）
+│   └── modules/
+│       └── proxy/            # Go 代理源码 —— 直接复用，编译为 sidecar
+├── src-tauri/                # Rust 后端
 │   ├── src/
 │   │   ├── lib.rs            # 入口、插件、Mica、命令注册
 │   │   ├── proxy/mod.rs      # Go 代理 sidecar 管理（stdin secret + 健康巡检 + 重启）
@@ -90,10 +86,10 @@ bash scripts/build-tauri.sh
   导致 token 无法持久化——已在 Cargo.toml 中显式开启。
 - **飞牛 API 签名（Authx）**：所有请求必须带 `Authx` 头，算法为
   `MD5(api_key_url_nonce_timestamp_MD5(bodyJson)_api_secret)`；GET 用空串 MD5，
-  POST body 需注入 `nonce` 并对**实际发送的 body 字符串**签名。原版常量在
-  `src/modules/fn_api/request.ts`，Rust 实现在 `fapi/mod.rs::gen_authx`。
+  POST body 需注入 `nonce` 并对**实际发送的 body 字符串**签名。Rust 实现在
+  `src-tauri/src/fapi/mod.rs::gen_authx`。
 - **响应格式**：服务器返回 `{code, msg, data}`（code==0 成功），原版包装成
   `{success, data}`。Rust 的 `ApiResponse` 自定义 Deserialize 同时兼容两种。
 - **默认端口**：飞牛影视 5666，登录框未填端口时自动补 `:5666`。
 
-> 注：原 Electron 源码保留在 `src/` 作为契约参考，确认功能对齐后可删除。
+> 注：旧 Electron 源码与打包资源已清理，`src/` 仅保留 Go 代理源码。

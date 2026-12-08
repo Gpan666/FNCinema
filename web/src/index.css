@@ -2,6 +2,22 @@
 @tailwind components;
 @tailwind utilities;
 
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/MiSans-Semibold.ttf") format("truetype");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/MiSans-Bold.ttf") format("truetype");
+  font-weight: 700 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
   --text-primary: #f3f3f3;
@@ -22,7 +38,13 @@ body {
   /* 半透明深色：Mica 透出，同时保证浅色字有足够对比度 */
   background: linear-gradient(160deg, rgba(24, 26, 32, 0.92), rgba(16, 18, 24, 0.96));
   color: var(--text-primary);
-  font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+  font-family: "MiSans", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-weight: 500;
+  font-synthesis: none;
+  letter-spacing: 0.01em;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 /* 无边框窗口的自定义标题栏拖拽区 */
@@ -30,8 +52,65 @@ body {
   -webkit-app-region: drag;
   user-select: none;
 }
-.titlebar button {
+.titlebar button,
+.titlebar input,
+.titlebar a,
+.titlebar .no-drag {
   -webkit-app-region: no-drag;
+}
+
+/* 浅色模式：仅应用于除首页外的页面，整体反相后由子图片再次反相还原 */
+.theme-light {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+.theme-light img,
+.theme-light video,
+.theme-light .keep-colors {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+/* Tailwind 的 transition 会连 filter 一起过渡，导致切换瞬间出现半反相“底片”效果。
+   图片与需要双反相的元素只保留位移/透明度过渡，让滤镜立即生效。 */
+img,
+video,
+.keep-colors {
+  transition-property: transform, opacity !important;
+}
+
+/* 详情页艺术字 Logo 在浅色模式下只反相一次，避免白色 Logo 看不清 */
+.theme-light .theme-logo {
+  filter: none !important;
+}
+
+
+/* 关闭 View Transition 默认的整页交叉淡化，只保留圆形揭示 */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* 卡片样式开关 */
+html[data-show-rating="false"] .poster-rating,
+html[data-show-watched="false"] .poster-watched,
+html[data-show-resolution="false"] .poster-resolution {
+  display: none !important;
+}
+
+@keyframes heroFade {
+  from {
+    opacity: 0;
+    transform: scale(1.03);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.hero-fade {
+  animation: heroFade 1.4s ease-out both;
 }
 
 /* 表单控件在深色背景下的可读性 */
@@ -41,6 +120,14 @@ input {
 }
 input::placeholder {
   color: var(--text-muted);
+}
+
+/* 首页横排卡片：隐藏滚动条但保留滚动 */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 ::-webkit-scrollbar {

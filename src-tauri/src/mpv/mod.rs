@@ -273,13 +273,11 @@ fn resolve_mpv(resource_dir: &str) -> MpvPaths {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if !resource_dir.is_empty() {
         let root = std::path::Path::new(resource_dir);
-        candidates.push(root.join("third_party").join("fntv-mpv"));
         candidates.push(root.join("fntv-mpv"));
         candidates.push(root.join("resources").join("fntv-mpv"));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("third_party").join("fntv-mpv"));
             candidates.push(dir.join("fntv-mpv"));
             candidates.push(dir.join("resources").join("fntv-mpv"));
         }

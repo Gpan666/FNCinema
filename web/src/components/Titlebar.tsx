@@ -2,12 +2,12 @@ import { api } from "../lib/ipc";
 
 export default function Titlebar() {
   return (
-    <div className="titlebar flex h-10 shrink-0 items-center justify-between border-b border-white/10 px-4">
+    <div className="titlebar flex h-11 shrink-0 items-center justify-between border-b border-white/10 px-4">
       <div className="flex items-center gap-2 text-sm">
         <span className="inline-block h-3 w-3 rounded-sm bg-sky-500" />
         <span>飞牛影视</span>
       </div>
-      <div className="flex gap-1">
+      <div className="flex items-center gap-1">
         <button
           onClick={api.minimizeWindow}
           className="h-8 w-11 rounded text-lg leading-none hover:bg-white/10"

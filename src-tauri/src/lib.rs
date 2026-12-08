@@ -9,8 +9,8 @@ mod fapi;
 mod mpv;
 mod proxy;
 mod state;
+mod tmdb;
 mod tray;
-mod webui;
 
 use state::AppState;
 
@@ -23,10 +23,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let window = app
-                .get_webview_window("webui")
-                .or_else(|| app.get_webview_window("main"));
-            if let Some(window) = window {
+            if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
@@ -45,12 +42,6 @@ pub fn run() {
                         let _ = apply_acrylic(&window, None);
                     }
                 }
-            }
-
-            // Web UI 窗口（承载官方页面）：必须在 setup 阶段创建，
-            // 运行时创建会阻塞主线程。
-            if let Err(e) = webui::create_window(app.handle()) {
-                tracing::error!("Web UI 窗口创建失败: {}", e);
             }
 
             // 启动 Go 代理 sidecar（健康检查 + stdin 传 secret + 崩溃重启）
@@ -139,6 +130,45 @@ pub fn run() {
             commands::get_user_info,
             commands::list_items,
             commands::get_play_info,
+            commands::home_data,
+            commands::fetch_image,
+            commands::library_list,
+            commands::library_items,
+            commands::item_detail,
+            commands::season_list,
+            commands::episode_list,
+            commands::search_items,
+            commands::favorite_list,
+            commands::favorite_set,
+            commands::people_list,
+            commands::genre_list,
+            commands::mdb_list,
+            commands::mdb_create,
+            commands::mdb_scan,
+            commands::mdb_scan_all,
+            commands::mdb_delete,
+            commands::task_schedule_list,
+            commands::task_running,
+            commands::user_list,
+            commands::server_info,
+            commands::search_rebuild,
+            commands::change_password,
+            commands::get_tmdb_settings,
+            commands::save_tmdb_settings,
+            commands::clear_tmdb_settings,
+            commands::test_tmdb,
+            commands::tmdb_artwork,
+            commands::tmdb_credits,
+            commands::item_edit_detail,
+            commands::item_save_edit,
+            commands::item_refresh,
+            commands::item_delete,
+            commands::scrap_unscrap,
+            commands::scrap_search,
+            commands::scrap_rescrap,
+            commands::scrap_batch_rescrap,
+            commands::media_files,
+            commands::media_batch_delete,
             commands::play,
             commands::stop_playback,
             commands::get_playback_status,
@@ -155,18 +185,10 @@ pub fn run() {
             commands::set_exit_mode,
             commands::get_exit_mode,
             commands::play_movie,
-            commands::open_web_ui,
-            commands::get_webui_context,
             commands::logout,
         ])
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                // Web UI 窗口关闭时隐藏到托盘，避免整个界面消失
-                if window.label() == "webui" {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    return;
-                }
                 // 退出模式为 minimize 时隐藏到托盘（对齐原 getExitMode）
                 if let Some(state) = window.try_state::<Arc<AppState>>() {
                     let mode = state.config.read().exit_mode.unwrap_or_else(|| "direct".to_string());

@@ -1,245 +1,120 @@
-﻿# fntv-electron 桌面客户端
+<div align="center">
 
-飞牛影视桌面客户端，基于Electron构建，提供更好的桌面体验和增强功能。
+# FNTV
 
-<img src="resource/docs/switch.png" width="90%">
-<img src="resource/docs/simple.png" width="90%">
+**飞牛影视第三方 Windows 桌面客户端**
 
-[演示视频](https://www.bilibili.com/video/BV12dYXzhE6U/)
+Tauri 2 · Rust · React · TypeScript · Tailwind CSS · MPV
 
-## ✨ 主要功能
+[![Release](https://img.shields.io/github/v/release/Gpan666/FNTV?label=release)](https://github.com/Gpan666/FNTV/releases)
+[![License](https://img.shields.io/github/license/Gpan666/FNTV)](./LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows)](https://github.com/Gpan666/FNTV/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/Gpan666/FNTV/release.yml?label=build)](https://github.com/Gpan666/FNTV/actions)
 
-- **原生桌面体验** - 基于飞牛影视Web端构建的桌面应用，提供类原生体验
-- **多账户管理** - 支持自动登录，支持多账户管理，自由切换账户和服务器
-- **远程访问** - 支持使用FN Connect，通过FN ID登录实现远程访问
-- **硬解播放** - 使用MPV播放器，支持H264 / HEVC / VP9 / AV1等编码格式
-- **直链播放** - 适配官方直链 / STRM播放，默认使用302重定向，可以在托盘处调整为nas代理模式
-- **进度回传** - MPV播放器支持实时将进度回传到飞牛服务器
-- **弹幕支持** - MPV播放器支持弹幕自动匹配加载，无法匹配时支持手动搜索
-- **视频增强** - 内置anime4K着色器以及对应预设模式
-- **智能跳过** - 可在MPV播放器界面设置。支持三种跳过片头片尾模式：章节检查，手动设置片头片尾，快捷键跳过固定时长
-- **跨平台支持** - 支持windows、macos和linux
+</div>
 
-## 爱发电
+## 简介
 
-<a href="https://afdian.com/a/qiaoke" target="_blank">
-  <img src="resource/docs/support_aifadian.svg" alt="support_aifadian">
-</a>
+FNTV 是面向 [飞牛影视](https://www.fnnas.com/)（fnOS）的第三方 Windows 桌面客户端。在完整保留官方 Web 端登录、媒体库、播放进度等功能的前提下，使用 **Tauri 2 + React** 重建了沉浸式影视界面，并使用 **MPV** 负责本地硬解播放。
 
-您的每一次 star ⭐ 和 赞助 🎁 都是我持续优化的动力。让我们一起维护这个用爱发电的项目！
+> 本项目基于 [QiaoKes/fntv-electron](https://github.com/QiaoKes/fntv-electron) 的 release 分支重构而来，与飞牛官方无关。
 
-## 赞助者
+## 功能特性
 
-感谢这些来自爱发电的赞助者：
+- **沉浸式首页**：全屏横图轮播、艺术字片名 Logo、左右按钮切换影片、同一影片多张背景图随机轮换。
+- **影片详情页**：全幅横图 + 艺术字片名、播放/收藏/更多操作、分辨率 / HDR / 杜比视界 / 音频规格、完整简介、演职人员（TMDB 高清头像，默认一行，可展开全部）。
+- **详情页管理**：官方同款菜单——管理剧集、手动匹配影片、解除匹配影片、刷新元数据、编辑元数据、删除。
+- **TMDB 整合**：高清背景图、海报、艺术字 Logo、演职人员；支持 v3 API Key / v4 Bearer Token 与 HTTP 代理。
+- **本地播放**：内置 MPV，支持 H264 / HEVC / VP9 / AV1 硬解、代理直链、播放进度回传。
+- **媒体库与设置**：连接服务器、创建媒体库、扫描媒体、外观设置（深色 / 浅色、卡片评分 / 已看 / 分辨率角标）。
+- **桌面体验**：无边框窗口、Mica 材质、托盘、单实例、随时切换深浅色（圆形揭示动画）。
 
-<!-- AFDIAN-ACTION:START -->
+## 下载安装
 
-<a href="https://afdian.com/u/8378f91cb7ed11ecbae652540025c377">
-    <img src="https://pic1.afdiancdn.com/default/avatar/avatar-blue.png?imageView2/1/w/120/h/120" width="40" height="40" alt="摆烂咸鱼开发者" title="摆烂咸鱼开发者"/>
-</a>
-<a href="https://afdian.com/u/41cb933ef7ff11f0a9a952540025c377">
-    <img src="https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/?imageView2/1/w/120/h/120" width="40" height="40" alt="爱发电用户_41cb9" title="爱发电用户_41cb9"/>
-</a>
-<a href="https://afdian.com/u/bf093216d1da11f085b852540025c377">
-    <img src="https://pic1.afdiancdn.com/default/avatar/avatar-blue.png?imageView2/1/w/120/h/120" width="40" height="40" alt="爱发电用户_7kDX" title="爱发电用户_7kDX"/>
-</a>
-<a href="https://afdian.com/u/5251e4e2d1c611f0b83d52540025c377">
-    <img src="https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/?imageView2/1/w/120/h/120" width="40" height="40" alt="爱发电用户_5251e" title="爱发电用户_5251e"/>
-</a>
-<a href="https://afdian.com/u/ec6015fcd0ca11ef8f8e52540025c377">
-    <img src="https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/?imageView2/1/w/120/h/120" width="40" height="40" alt="爱发电用户_ec601" title="爱发电用户_ec601"/>
-</a>
-<a href="https://afdian.com/u/713bc866afc811f093a952540025c377">
-    <img src="https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/w/120/h/120" width="40" height="40" alt="爱发电用户_7WxX" title="爱发电用户_7WxX"/>
-</a>
-<a href="https://afdian.com/u/f9548ae809f311ef805e52540025c377">
-    <img src="https://pic1.afdiancdn.com/user/f9548ae809f311ef805e52540025c377/avatar/b585c02959db06c4ea614f6e94fba294_w279_h252_s65.jpg.gif?imageView2/1/w/120/h/120" width="40" height="40" alt="1" title="1"/>
-</a>
-<a href="https://afdian.com/u/4514cc8c9a8411f0992b52540025c377">
-    <img src="https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/?imageView2/1/w/120/h/120" width="40" height="40" alt="爱发电用户_4514c" title="爱发电用户_4514c"/>
-</a>
-<a href="https://afdian.com/u/2685303096b611f0b4a652540025c377">
-    <img src="https://pic1.afdiancdn.com/default/avatar/avatar-purple.png?imageView2/1/?imageView2/1/w/120/h/120" width="40" height="40" alt="嬴游仙人莫迪" title="嬴游仙人莫迪"/>
-</a>
-<a href="https://afdian.com/u/8a03268e8ba411f0bcbb52540025c377">
-    <img src="https://pic1.afdiancdn.com/default/avatar/avatar-orange.png?imageView2/1/w/120/h/120" width="40" height="40" alt="爱发电用户_e6g3" title="爱发电用户_e6g3"/>
-</a>
+前往 [Releases](https://github.com/Gpan666/FNTV/releases) 下载最新版本的安装包：
 
-<details>
-  <summary>点我 打开/关闭 赞助者列表</summary>
+- `FNTV_*_x64-setup.exe`：NSIS 安装包，双击安装即可。
 
-<a href="https://afdian.com/u/8378f91cb7ed11ecbae652540025c377">
-摆烂咸鱼开发者
-</a>
-<span>( 1 次赞助, 共 ￥30 ) 留言: 非常感谢作者的项目和...</span><br>
-<a href="https://afdian.com/u/41cb933ef7ff11f0a9a952540025c377">
-爱发电用户_41cb9
-</a>
-<span>( 1 次赞助, 共 ￥10 ) 留言: </span><br>
-<a href="https://afdian.com/u/bf093216d1da11f085b852540025c377">
-爱发电用户_7kDX
-</a>
-<span>( 1 次赞助, 共 ￥10 ) 留言: </span><br>
-<a href="https://afdian.com/u/5251e4e2d1c611f0b83d52540025c377">
-爱发电用户_5251e
-</a>
-<span>( 1 次赞助, 共 ￥20 ) 留言: </span><br>
-<a href="https://afdian.com/u/ec6015fcd0ca11ef8f8e52540025c377">
-爱发电用户_ec601
-</a>
-<span>( 1 次赞助, 共 ￥10 ) 留言: 不错不错</span><br>
-<a href="https://afdian.com/u/713bc866afc811f093a952540025c377">
-爱发电用户_7WxX
-</a>
-<span>( 1 次赞助, 共 ￥10 ) 留言: 加油，支持一杯蜜雪</span><br>
-<a href="https://afdian.com/u/f9548ae809f311ef805e52540025c377">
-1
-</a>
-<span>( 1 次赞助, 共 ￥10 ) 留言: fntv</span><br>
-<a href="https://afdian.com/u/4514cc8c9a8411f0992b52540025c377">
-爱发电用户_4514c
-</a>
-<span>( 1 次赞助, 共 ￥10 ) 留言: </span><br>
-<a href="https://afdian.com/u/2685303096b611f0b4a652540025c377">
-嬴游仙人莫迪
-</a>
-<span>( 1 次赞助, 共 ￥60 ) 留言: 谢谢，我是真的很喜欢...</span><br>
-<a href="https://afdian.com/u/8a03268e8ba411f0bcbb52540025c377">
-爱发电用户_e6g3
-</a>
-<span>( 1 次赞助, 共 ￥20 ) 留言: 给几个建议我是mac...</span><br>
+系统要求：
 
-</details>
-<!-- 注意: 尽量将标签前靠,否则经测试可能被 GitHub 解析为代码块 -->
+- Windows 10 / 11 x64
+- WebView2 Runtime（Windows 11 已内置，Windows 10 如缺失会自动提示安装）
+- 可访问的飞牛影视（fnOS）服务器地址
 
-<!-- AFDIAN-ACTION:END -->
+## 开发构建
 
-## 📦 安装方法
+### 前置依赖
 
-### 预编译版本
+- Node.js 20+
+- Rust stable（含 `cargo`）
+- Visual Studio 2022 Build Tools（C++ 桌面开发）
+- WebView2 Runtime
 
-前往 [Releases页面](https://github.com/QiaoKes/fntv-electron/releases) 下载最新版本：
-
-* 文件名: `FNMedia_${version}_${os}_${arch}.${ext}`
-
-1.字段含义：
-
-- version：版本号
-- os：操作系统
-- arch：系统架构
-- ext：文件扩展名
-
-2.安装步骤
-
-- windows直接安装即可使用
-- macos请使用brew安装mpv
+### 本地调试
 
 ```bash
-brew install mpv
-# 安装dmg后执行
-sudo find "/Applications/飞牛影视.app" -exec xattr -d com.apple.quarantine {} \; 2>/dev/null
+# 1. 安装前端依赖
+npm --prefix web install
+
+# 2. 启动前端开发服务器
+npm --prefix web run dev
+
+# 3. 另开终端启动 Tauri（Rust 侧）
+cd src-tauri
+cargo tauri dev
 ```
 
-- linux请先安装mpv播放器(版本>0.37.0)再使用，插件前往[fntv-mpv](https://github.com/QiaoKes/fntv-mpv-config/releases) 自行安装，可以参考[issue#54](https://github.com/QiaoKes/fntv-electron/issues/54)
-
-### 从源码构建
-
-1. 克隆仓库：
+### 打包
 
 ```bash
-git clone https://github.com/QiaoKes/fntv-electron.git
-cd fntv-electron
+cd src-tauri
+cargo tauri build
 ```
 
-2. 安装依赖：
+产物位于 `src-tauri/target/release/bundle/nsis/`。
 
-```bash
-npm i
+> 构建依赖以下二进制资源：
+>
+> - `src-tauri/binaries/proxy-x86_64-pc-windows-msvc.exe`：Go 代理 sidecar（已入库）。
+> - `src-tauri/resources/fntv-mpv/`：MPV 及配置，其中 `mpv.exe` 通过 **Git LFS** 管理，克隆时请确保已安装 Git LFS 并执行 `git lfs pull`。
+
+## TMDB 配置
+
+进入「设置 → TMDB 高清图」，填入 TMDB API Key（v3 Key 或 v4 Token），如服务器无法直连 TMDB，可同时填写 HTTP 代理地址。配置后详情页与首页会自动获取高清剧照、Logo 和演职人员。
+
+## 目录结构
+
+```
+.
+├── web/                     # React + Vite 前端
+│   ├── src/components/      # 首页 / 详情页 / 媒体库 / 设置等页面
+│   ├── src/lib/             # Tauri IPC 封装、主题、工具函数
+│   └── public/fonts/        # MiSans 字体
+├── src-tauri/               # Rust 后端（Tauri 2）
+│   ├── src/commands/        # 前后端命令边界
+│   ├── src/fapi/            # 飞牛 API 客户端与签名
+│   ├── src/tmdb.rs          # TMDB 元数据与演职人员
+│   ├── src/mpv/             # MPV 进程与 IPC
+│   ├── binaries/            # Go 代理 sidecar
+│   └── resources/fntv-mpv/  # 内置 MPV 与配置
+└── .github/workflows/       # GitHub Actions 自动构建安装包
 ```
 
-3. 运行开发模式：
+## 持续集成
 
-```bash
-npm start
-```
+推送形如 `v1.0.0` 的 tag 会触发 [Release 工作流](./.github/workflows/release.yml)：在 `windows-latest` 上构建前端与 Rust 后端，使用 Tauri 打包 NSIS 安装包，并自动发布到 GitHub Releases。
 
-5. 构建安装包：
+## 致谢
 
-```bash
-npm run build:win
-npm run build:mac
-npm run build:linux
-```
+- [QiaoKes/fntv-electron](https://github.com/QiaoKes/fntv-electron)：本项目的上游原型与 Go 代理实现。
+- [Tauri](https://tauri.app/)、[React](https://react.dev/)、[MPV](https://mpv.io/)、[uosc](https://github.com/tomasklaen/uosc)。
+- [TMDB](https://www.themoviedb.org/)：本产品使用 TMDB API，但未经 TMDB 认可或认证。
+- MiSans 字体由小米提供。
 
-## 常用问题Q&A
+## 免责声明
 
-### 1. mpv播放器功能有点少，怎么客制化，想添加补帧滤镜等？
+本项目仅供学习与个人自建媒体库使用，与飞牛（fnOS）官方无任何关联。请勿将本项目用于商业用途或任何侵犯版权的行为。使用本软件产生的任何后果由使用者自行承担。
 
-1. 自动方法
-   克隆fntv-mpv仓库，自己改一下相关配置：[fntv-mpv-config](https://github.com/QiaoKes/fntv-mpv-config)
-2. 手动方法
-   打开你安装目录的third_party，只修改third_party\fntv-mpv\portable_config下面的插件，其余的不要动。其中input.conf是快捷键。
+## License
 
-注意重新安装或者更新，会清空安装目录，注意备份你的mpv插件目录。
-
-### 2. 能否支持potplayer？
-
-目前我这边没有使用potplayer的需求，如果需要的话可以自行修改源码适配一下，已留好interface，只需要适配。
-
-### 3. 弹幕相关问题？
-
-弹幕问题查看uosc_danmaku的文档，根据文档内容调整配置。
-
-### 4. 登录完客户端后，如果服务器连接不上登录会超时卡透明屏，无法切换或修改服务器配置，卸载重装也不行
-
-去C:\\Users\\{你的计算机用户名}\\.fntv 下面把config.json删除了，因为连接成功后实际上加载的还是飞牛网页端，没响应当然会透明了。
-
-### 5. 打开弹幕视频掉帧
-
-打开弹幕时，默认开启fps平滑滤镜，比较吃性能，不需要可以去安装目录下的third_party\fntv-mpv\portable_config\script-opts下uosc_danmaku.conf关闭相关配置
-
-### 6. 视频播放卡慢，双显卡，调用时发现使用核显
-
-以下两种方法任选其一：
-
-1) NVIDIA控制面板-管理3D设置-程序设置-添加飞牛影视-应用
-2) 设置-系统-屏幕-图形显示-添加飞牛影视-选择高性能
-
-## ⌨️ MPV播放器
-
-1. 快捷键
-
-```text
-部分快捷键兼容potpolyer
-查看安装目录下
-third_party\fntv-mpv\portable_config\input.conf
-```
-
-2. MPV配置由以下仓库单独管理:
-   [fntv-mpv-config](https://github.com/QiaoKes/fntv-mpv-config)
-3. 预设着色器方案
-   [mpv.conf](https://github.com/QiaoKes/fntv-mpv-config/blob/release/custom_config/mpv/mpv.conf)
-
-## 🙏 特别感谢
-
-本项目参考以下开源项目：
-
-- [enable-chromium-hevc-hardware-decoding](https://github.com/StaZhu/enable-chromium-hevc-hardware-decoding) - Chromium HEVC硬解码支持
-- [electron-media-patch](https://github.com/5rahim/electron-media-patch) - Electron硬解码补丁
-- [fnToPotplayer](https://github.com/gudqs7/fnToPotplayer) - 飞牛影视调用Potplayer
-- [fnos-tv](https://github.com/thshu/fnos-tv) - fnos-tv 支持弹幕的飞牛影视
-- [mpv弹幕插件](https://github.com/Tony15246/uosc_danmaku) - uosc_danmaku 基于uosc的弹幕插件
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=QiaoKes/fntv-electron&type=date&legend=top-left)](https://www.star-history.com/#QiaoKes/fntv-electron&type=date&legend=top-left)
-
-## 📄 许可证
-
-本项目采用 [GPL3.0 许可证](LICENSE)
-
-Copyright (c) 2025 Tag mig hånden
-
----
-
-**温馨提示**：本项目为第三方客户端，与飞牛影视官方无关。使用前请确保遵守相关服务条款。
+[GPL-3.0](./LICENSE)

@@ -2,6 +2,7 @@ use crate::config::ConfigStore;
 use crate::fapi::{AccessCodeSession, AccessGrants, FnClient, SubtitleManager};
 use crate::mpv::MpvManager;
 use crate::proxy::ProxyManager;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// 全局应用状态。所有可变运行时句柄集中在此，命令层通过 Arc<AppState> 访问。
@@ -17,6 +18,8 @@ pub struct AppState {
     pub token: Mutex<Option<String>>,
     /// 当前服务器 base URL
     pub base_url: Mutex<Option<String>>,
+    /// 首页图片缓存：key = path@width，value = data URL
+    pub image_cache: Mutex<HashMap<String, String>>,
 }
 
 impl AppState {
@@ -39,6 +42,7 @@ impl AppState {
             subtitles: SubtitleManager::new(),
             token: Mutex::new(None),
             base_url: Mutex::new(None),
+            image_cache: Mutex::new(HashMap::new()),
         }
     }
 

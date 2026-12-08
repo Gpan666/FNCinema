@@ -7,3 +7,6 @@
 # picking either side (task state lives in task.json, not index.md). See
 # .trellis/spec/cli/backend/directory-structure.md for details.
 .trellis/workspace/*/journal-*.md merge=union
+
+# MPV 可执行文件体积超过 GitHub 单文件限制，使用 Git LFS 管理
+src-tauri/resources/fntv-mpv/mpv.exe filter=lfs diff=lfs merge=lfs -text

@@ -8,8 +8,7 @@ use tauri::{AppHandle, Manager};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 
 fn current_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
-    app.get_webview_window("webui")
-        .or_else(|| app.get_webview_window("main"))
+    app.get_webview_window("main")
 }
 
 pub fn setup(app: &AppHandle) -> Result<(), String> {
@@ -46,9 +45,6 @@ pub fn setup(app: &AppHandle) -> Result<(), String> {
                     let _ = state.config.clear_session();
                     *state.token.lock().unwrap() = None;
                     *state.base_url.lock().unwrap() = None;
-                }
-                if let Some(webui) = app.get_webview_window("webui") {
-                    let _ = webui.hide();
                 }
                 if let Some(main) = app.get_webview_window("main") {
                     if let Ok(base) = main.url() {
