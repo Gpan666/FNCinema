@@ -1,25 +1,21 @@
+# 依赖与构建产物
 node_modules
-release
-third_party/*
-package-lock.json
-!.gitkip
-*.zip
-log
-*.log
-docs
-dest
-paly_Full.txt
-77777.txt
-play_video.py
-*.exe
-.idea
-.vscode
-
-# Tauri 构建产物
 src-tauri/target/
 src-tauri/gen/
 web/dist/
 web/node_modules/
+
+# 压缩包与日志
+*.zip
+*.log
+
+# IDE / 系统文件
+.idea
+.vscode
+.DS_Store
+
+# 可执行文件默认不入库（代理 sidecar 除外）
+*.exe
 src-tauri/binaries/*.exe
 src-tauri/binaries/proxy
 src-tauri/binaries/proxy-*
