@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "FNTV",
+  "productName": "FNCinema",
   "version": "1.0.0",
   "identifier": "com.qiaokes.fntv.tauri",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "飞牛影视",
+        "title": "FNCinema",
         "width": 1400,
         "height": 800,
         "minWidth": 900,
@@ -38,7 +38,13 @@
     "resources": ["resources/fntv-mpv"],
     "copyright": "Copyright (c) 2025 QiaoKes",
     "category": "Video",
-    "shortDescription": "飞牛影视 Windows 客户端",
-    "longDescription": "飞牛影视第三方桌面客户端，Tauri 2 重构版"
+    "shortDescription": "FNCinema - 飞牛影视 Windows 客户端",
+    "longDescription": "FNCinema 是飞牛影视第三方桌面客户端，基于 Tauri 2 + React 重构。",
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese"],
+        "displayLanguageSelector": false
+      }
+    }
   }
 }

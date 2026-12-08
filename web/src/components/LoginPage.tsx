@@ -120,7 +120,7 @@ export default function LoginPage({ onSuccess }: Props) {
       >
         <div className="flex flex-col items-center gap-2 pb-1">
           <img src="/login/logo.png" alt="飞牛影视" className="w-[110px]" />
-          <span className="text-xs italic text-white/60">飞牛影视客户端</span>
+          <span className="text-xs italic text-white/60">FNCinema 客户端</span>
         </div>
 
         <label className="block space-y-1">

@@ -5,7 +5,7 @@ export default function Titlebar() {
     <div className="titlebar flex h-11 shrink-0 items-center justify-between border-b border-white/10 px-4">
       <div className="flex items-center gap-2 text-sm">
         <span className="inline-block h-3 w-3 rounded-sm bg-sky-500" />
-        <span>飞牛影视</span>
+        <span>FNCinema</span>
       </div>
       <div className="flex items-center gap-1">
         <button

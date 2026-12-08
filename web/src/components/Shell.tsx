@@ -173,7 +173,7 @@ function TopBar({
         <span className="flex h-7 w-7 shrink-0 items-center overflow-hidden rounded-lg">
           <img
             src="/login/logo.png"
-            alt="飞牛影视"
+            alt="FNCinema"
             draggable={false}
             className="h-full w-auto max-w-none"
           />
@@ -243,7 +243,7 @@ function TopBar({
 
       <div className="pointer-events-none absolute left-1/2 hidden -translate-x-1/2 items-center gap-2 lg:flex">
         <span className="text-[13px] font-semibold tracking-[0.18em] text-white/55">
-          飞牛影视
+          FNCinema
         </span>
       </div>
 

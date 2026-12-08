@@ -40,9 +40,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: "FNTV ${{ github.ref_name }}"
+          releaseName: "FNCinema ${{ github.ref_name }}"
           releaseBody: |
-            FNTV 飞牛影视 Windows 客户端 ${{ github.ref_name }}
+            FNCinema 飞牛影视 Windows 客户端 ${{ github.ref_name }}
 
             安装包：下载 `*-setup.exe` 并运行安装。
 

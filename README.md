@@ -1,21 +1,21 @@
 <div align="center">
 
-# FNTV
+# FNCinema
 
 **飞牛影视第三方 Windows 桌面客户端**
 
 Tauri 2 · Rust · React · TypeScript · Tailwind CSS · MPV
 
-[![Release](https://img.shields.io/github/v/release/Gpan666/FNTV?label=release)](https://github.com/Gpan666/FNTV/releases)
-[![License](https://img.shields.io/github/license/Gpan666/FNTV)](./LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows)](https://github.com/Gpan666/FNTV/releases)
-[![CI](https://img.shields.io/github/actions/workflow/status/Gpan666/FNTV/release.yml?label=build)](https://github.com/Gpan666/FNTV/actions)
+[![Release](https://img.shields.io/github/v/release/Gpan666/FNCinema?label=release)](https://github.com/Gpan666/FNCinema/releases)
+[![License](https://img.shields.io/github/license/Gpan666/FNCinema)](./LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?logo=windows)](https://github.com/Gpan666/FNCinema/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/Gpan666/FNCinema/release.yml?label=build)](https://github.com/Gpan666/FNCinema/actions)
 
 </div>
 
 ## 简介
 
-FNTV 是面向 [飞牛影视](https://www.fnnas.com/)（fnOS）的第三方 Windows 桌面客户端。在完整保留官方 Web 端登录、媒体库、播放进度等功能的前提下，使用 **Tauri 2 + React** 重建了沉浸式影视界面，并使用 **MPV** 负责本地硬解播放。
+FNCinema 是面向 [飞牛影视](https://www.fnnas.com/)（fnOS）的第三方 Windows 桌面客户端。在完整保留官方 Web 端登录、媒体库、播放进度等功能的前提下，使用 **Tauri 2 + React** 重建了沉浸式影视界面，并使用 **MPV** 负责本地硬解播放。
 
 > 本项目基于 [QiaoKes/fntv-electron](https://github.com/QiaoKes/fntv-electron) 的 release 分支重构而来，与飞牛官方无关。
 
@@ -31,9 +31,9 @@ FNTV 是面向 [飞牛影视](https://www.fnnas.com/)（fnOS）的第三方 Wind
 
 ## 下载安装
 
-前往 [Releases](https://github.com/Gpan666/FNTV/releases) 下载最新版本的安装包：
+前往 [Releases](https://github.com/Gpan666/FNCinema/releases) 下载最新版本的安装包：
 
-- `FNTV_*_x64-setup.exe`：NSIS 安装包，双击安装即可。
+- `FNCinema_*_x64-setup.exe`：NSIS 安装包，双击安装即可。
 
 系统要求：
 
