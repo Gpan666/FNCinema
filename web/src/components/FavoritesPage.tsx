@@ -52,6 +52,7 @@ export default function FavoritesPage({ onNavigate }: Props) {
             <PosterCard
               key={item.guid}
               item={item}
+              onNavigate={onNavigate}
               onOpen={() => onNavigate({ name: "detail", guid: item.guid })}
             />
           ))}

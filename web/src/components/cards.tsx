@@ -1,52 +1,179 @@
-import type { ReactNode } from "react";
-import type { ContinueItem, MediaItem } from "../lib/ipc";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api, type ContinueItem, type MediaItem } from "../lib/ipc";
+import type { Route } from "../lib/routes";
 import { useAppearance } from "../lib/appearance";
-import { episodeTag, metaLine, progressOf, ratingOf, TYPE_LABEL } from "../lib/media";
+import { episodeTag, progressOf, ratingOf, TYPE_LABEL, yearOf } from "../lib/media";
 import { useImage } from "../lib/useImage";
+import { EyeIcon, MoreIcon, PlayIcon } from "./icons";
+
+type PosterDialog = "match" | "edit" | "delete" | "unscrap";
+
+function MenuItem({
+  icon,
+  label,
+  danger,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition hover:bg-white/10 ${
+        danger ? "text-red-300 hover:bg-red-500/15" : "text-white/80 hover:text-white"
+      }`}
+    >
+      <span className="flex h-4 w-4 shrink-0 items-center justify-center text-white/55">
+        {icon}
+      </span>
+      {label}
+    </button>
+  );
+}
 
 export function PosterCard({
   item,
   onOpen,
+  onNavigate,
   width = 600,
   showMeta = true,
 }: {
   item: MediaItem;
   onOpen: () => void;
+  onNavigate?: (route: Route) => void;
   width?: number;
   showMeta?: boolean;
 }) {
   const appearance = useAppearance();
   const src = useImage(item.poster, width);
   const score = ratingOf(item.vote_average);
-  const meta = metaLine(item);
+  // 海报下方信息行：年份 / 类型 / 评分 分别受外观设置控制
+  const metaParts: string[] = [];
+  const year = yearOf(item);
+  if (appearance.year && year) metaParts.push(year);
+  if (appearance.type && item.type) metaParts.push(TYPE_LABEL[item.type] ?? item.type);
+  if (appearance.rating && score) metaParts.push(`★ ${score.toFixed(1)}`);
+  const meta = metaParts.join(" · ");
+  const [watched, setWatched] = useState(Boolean(item.watched ?? item.is_watched));
+  const [busy, setBusy] = useState<"play" | "watched" | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [note, setNote] = useState("");
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setWatched(Boolean(item.watched ?? item.is_watched));
+  }, [item.guid, item.watched, item.is_watched]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (cardRef.current && !cardRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [menuOpen]);
+
+  function notify(text: string) {
+    setNote(text);
+    window.setTimeout(() => setNote(""), 2200);
+  }
+
+  async function play() {
+    if (busy) return;
+    setBusy("play");
+    try {
+      await api.playMovie(item.guid);
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleWatched() {
+    if (busy) return;
+    const next = !watched;
+    setWatched(next);
+    setBusy("watched");
+    try {
+      await api.itemWatched(item.guid, next);
+    } catch (e) {
+      setWatched(!next);
+      notify(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function refreshMeta() {
+    setMenuOpen(false);
+    try {
+      await api.itemRefresh(item.guid);
+      notify("已提交元数据刷新");
+    } catch (e) {
+      notify(String(e));
+    }
+  }
+
+  function openDialog(kind: PosterDialog) {
+    setMenuOpen(false);
+    if (onNavigate) {
+      onNavigate({ name: "detail", guid: item.guid, dialog: kind });
+    } else {
+      onOpen();
+    }
+  }
+
   return (
-    <button onClick={onOpen} className="group w-full text-left" title={item.title}>
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-white/[0.04] ring-1 ring-inset ring-white/5">
-        {src ? (
-          <img
-            src={src}
-            alt=""
-            className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]"
-            draggable={false}
-          />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center px-3 text-center text-xs text-white/30">
-            {item.title || "暂无海报"}
-          </div>
-        )}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent opacity-0 transition group-hover:opacity-100" />
+    <div
+      ref={cardRef}
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onOpen();
+      }}
+      className="group relative w-full cursor-pointer text-left outline-none"
+      title={item.title}
+    >
+      <div className="relative aspect-[2/3] w-full rounded-xl bg-white/[0.04] ring-1 ring-inset ring-white/5">
+        <div className="absolute inset-0 overflow-hidden rounded-xl">
+          {src ? (
+            <img
+              src={src}
+              alt=""
+              className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]"
+              draggable={false}
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center px-3 text-center text-xs text-white/30">
+              {item.title || "暂无海报"}
+            </div>
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent opacity-0 transition group-hover:opacity-100" />
+        </div>
+
         {score && appearance.rating && (
           <span className="poster-rating absolute right-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 backdrop-blur">
             ★ {score.toFixed(1)}
           </span>
         )}
-        {item.watched && appearance.watched ? (
-          <span className="poster-watched absolute bottom-2 left-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white/85 backdrop-blur">
+        {watched && appearance.watched ? (
+          <span className="poster-watched absolute bottom-2 left-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white/85 backdrop-blur transition group-hover:opacity-0">
             已看
           </span>
         ) : null}
         {item.media_stream?.resolutions?.[0] && appearance.resolution ? (
-          <span className="poster-resolution absolute bottom-2 right-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white/75 backdrop-blur">
+          <span className="poster-resolution absolute bottom-2 right-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white/75 backdrop-blur transition group-hover:opacity-0">
             {item.media_stream.resolutions[0]}
           </span>
         ) : null}
@@ -55,6 +182,141 @@ export function PosterCard({
             {TYPE_LABEL[item.type] ?? item.type}
           </span>
         )}
+
+        {/* 悬停操作：播放 / 观看标记 / 三点菜单 */}
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:pointer-events-auto group-hover:opacity-100">
+          <button
+            type="button"
+            aria-label="播放"
+            title="播放"
+            onClick={(e) => {
+              e.stopPropagation();
+              play();
+            }}
+            className="flex h-12 w-12 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/25 backdrop-blur transition hover:bg-black/70"
+          >
+            {busy === "play" ? (
+              <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+            ) : (
+              <PlayIcon className="ml-0.5 h-5 w-5" />
+            )}
+          </button>
+        </div>
+
+        <div
+          className={`absolute inset-x-2 bottom-2 flex items-center ${
+            appearance.watched ? "justify-between" : "justify-end"
+          } opacity-0 transition group-hover:opacity-100`}
+        >
+          {appearance.watched && (
+            <button
+              type="button"
+              aria-label={watched ? "标记为未看" : "标记为已看"}
+              title={watched ? "标记为未看" : "标记为已看"}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleWatched();
+              }}
+              className={`flex h-8 w-8 items-center justify-center rounded-full ring-1 backdrop-blur transition ${
+                watched
+                  ? "bg-sky-500/85 text-white ring-sky-300/40 hover:bg-sky-500"
+                  : "bg-black/55 text-white/85 ring-white/20 hover:bg-black/75 hover:text-white"
+              }`}
+            >
+              {busy === "watched" ? (
+                <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+              ) : (
+                <EyeIcon className="h-4 w-4" />
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="更多操作"
+            title="更多操作"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen((open) => !open);
+            }}
+            className={`flex h-8 w-8 items-center justify-center rounded-full ring-1 backdrop-blur transition ${
+              menuOpen
+                ? "bg-white/90 text-black ring-white/50"
+                : "bg-black/55 text-white/85 ring-white/20 hover:bg-black/75 hover:text-white"
+            }`}
+          >
+            <MoreIcon className="h-4 w-4" />
+          </button>
+        </div>
+
+        {menuOpen && (
+          <div
+            className="absolute bottom-11 right-1 z-30 w-[168px] rounded-xl border border-white/10 bg-[#202229]/95 p-1.5 shadow-2xl backdrop-blur"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <MenuItem
+              label="手动匹配影片"
+              onClick={() => openDialog("match")}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <path d="m4 20 4.5-1 9.8-9.8a2 2 0 0 0-2.8-2.8L5.7 16.2 4 20z" />
+                  <path d="M14 7.5l2.5 2.5" />
+                </svg>
+              }
+            />
+            <MenuItem
+              label="解除匹配影片"
+              onClick={() => openDialog("unscrap")}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <path d="M4 4l16 16" />
+                  <path d="M9.5 5.5A6.5 6.5 0 0 1 20 12c-.4.9-1.2 1.9-2.2 2.8" />
+                  <path d="M6.1 7.6C4.6 8.9 3.5 10.5 3 12a6.5 6.5 0 0 0 10.9 3.1" />
+                </svg>
+              }
+            />
+            <div className="my-1 h-px bg-white/10" />
+            <MenuItem
+              label="刷新元数据"
+              onClick={refreshMeta}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <path d="M20 11a8 8 0 1 0-2.3 6.3" />
+                  <path d="M20 4v6h-6" />
+                </svg>
+              }
+            />
+            <MenuItem
+              label="编辑元数据"
+              onClick={() => openDialog("edit")}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <rect x="4" y="3.5" width="16" height="17" rx="2.5" />
+                  <path d="M8 8.5h8M8 12h8M8 15.5h5" />
+                </svg>
+              }
+            />
+            <div className="my-1 h-px bg-white/10" />
+            <MenuItem
+              danger
+              label="删除"
+              onClick={() => openDialog("delete")}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <path d="M4 7h16" />
+                  <path d="M9 7V4.5h6V7" />
+                  <path d="M6.5 7l.8 12.5a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4L17.5 7" />
+                  <path d="M10 11v6M14 11v6" />
+                </svg>
+              }
+            />
+          </div>
+        )}
+
+        {note && (
+          <div className="absolute inset-x-2 top-2 z-40 rounded-lg bg-black/75 px-2 py-1.5 text-center text-[11px] leading-4 text-white/90 backdrop-blur">
+            {note}
+          </div>
+        )}
       </div>
       <div className="mt-2 line-clamp-1 text-[13px] font-medium text-white/90">
         {item.title}
@@ -62,7 +324,7 @@ export function PosterCard({
       {showMeta && meta && (
         <div className="mt-0.5 line-clamp-1 text-[11.5px] font-medium text-white/50">{meta}</div>
       )}
-    </button>
+    </div>
   );
 }
 

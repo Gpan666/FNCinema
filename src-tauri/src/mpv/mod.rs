@@ -83,6 +83,7 @@ impl MpvManager {
         &self,
         app: &AppHandle,
         urls: Vec<String>,
+        titles: Vec<String>,
         item_guids: Vec<String>,
         start_index: usize,
         headers: &str,
@@ -109,7 +110,13 @@ impl MpvManager {
         let mpv = resolve_mpv(resource_dir);
         let mpv_path = mpv.exe.clone();
         let pipe_name = format!(r"\\.\pipe\fntv-mpv-{}", uuid::Uuid::new_v4());
-        let playlist_path = write_m3u(&urls)?;
+        let playlist_path = write_m3u(&urls, &titles)?;
+        // 初始窗口标题：直接传当前播放项的影片名（--title 属性展开在启动时求值，
+        // 此时 media-title 尚未就绪，用展开会退化成文件名）。
+        let initial_title = titles
+            .get(start_index)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
 
         // 参数与原仓库 media.ts 保持一致（force-window=immediate / border=no / network-timeout）。
         // 不再覆盖 vo / hwdec / msg-level，交给 portable_config 的 mpv.conf 决定。
@@ -121,6 +128,9 @@ impl MpvManager {
             "--volume=100".to_string(),
             format!("--http-header-fields={}", headers),
         ];
+        if let Some(title) = initial_title {
+            args.push(format!("--title={}", title));
+        }
         if let Some(config_dir) = mpv.config_dir.as_ref() {
             args.push(format!("--config-dir={}", config_dir.to_string_lossy()));
         }
@@ -164,6 +174,7 @@ impl MpvManager {
                 app.clone(),
                 pipe_name,
                 guids,
+                start_index,
                 pending,
                 cmd_slot,
                 running,
@@ -304,6 +315,34 @@ fn resolve_mpv(resource_dir: &str) -> MpvPaths {
     }
 }
 
+/// 预热 MPV：应用启动时先空跑一次 `--version`，把 mpv.exe / 依赖 DLL 与配置
+/// 提前载入系统缓存，避免首次点击播放时因冷启动（磁盘读取、杀毒扫描）明显等待。
+pub fn prewarm(resource_dir: &str) {
+    let paths = resolve_mpv(resource_dir);
+    let mut command = Command::new(&paths.exe);
+    command.arg("--version");
+    if let Some(dir) = paths.config_dir.as_ref() {
+        command.arg(format!("--config-dir={}", dir.to_string_lossy()));
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    match command.spawn() {
+        Ok(mut child) => {
+            let _ = child.wait();
+            tracing::info!("MPV 预热完成: {:?}", paths.exe);
+        }
+        Err(e) => tracing::warn!("MPV 预热失败: {}", e),
+    }
+}
+
 /// 把随包配置同步到 %APPDATA%\mpv（只补齐缺失文件，不覆盖用户改动）。
 fn prepare_user_config(bundled: &std::path::Path) -> Option<std::path::PathBuf> {
     if !bundled.exists() {
@@ -338,11 +377,18 @@ fn copy_missing(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
 }
 
 /// 写 M3U 播放列表。扩展名必须是 .m3u：MPV 会把 .m3u8 按 HLS 解析，普通列表无法加载。
-fn write_m3u(urls: &[String]) -> Result<String, String> {
+fn write_m3u(urls: &[String], titles: &[String]) -> Result<String, String> {
     let path = std::env::temp_dir().join(format!("fntv-mpv-{}.m3u", uuid::Uuid::new_v4()));
     let mut content = String::from("#EXTM3U\n");
-    for url in urls {
-        content.push_str("#EXTINF:-1,fntv\n");
+    for (index, url) in urls.iter().enumerate() {
+        // EXTINF 标题会成为 MPV 的 media-title，也就是窗口标题
+        let title = titles
+            .get(index)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("FNCinema")
+            .replace(['\r', '\n'], " ");
+        content.push_str(&format!("#EXTINF:-1,{}\n", title));
         content.push_str(url);
         content.push('\n');
     }
@@ -361,6 +407,7 @@ async fn ipc_loop(
     app: AppHandle,
     pipe_name: String,
     item_guids: Vec<String>,
+    start_index: usize,
     pending: PendingMap,
     cmd_slot: Arc<Mutex<Option<CmdSender>>>,
     running: Arc<AtomicBool>,
@@ -394,7 +441,7 @@ async fn ipc_loop(
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     *cmd_slot.lock().unwrap() = Some(cmd_tx);
 
-    for prop in ["time-pos", "duration", "playlist-pos", "path"] {
+    for prop in ["time-pos", "duration", "playlist-pos", "path", "media-title"] {
         let cmd = serde_json::json!({ "command": ["observe_property", 1, prop] });
         writer
             .write_all(format!("{}\n", cmd).as_bytes())
@@ -403,7 +450,7 @@ async fn ipc_loop(
     }
 
     let mut properties: HashMap<String, f64> = HashMap::new();
-    let mut current_index: usize = 0;
+    let mut current_index: usize = start_index;
     let mut last_report =
         std::time::Instant::now() - std::time::Duration::from_millis(PROGRESS_THROTTLE_MS);
     let mut line = String::new();
@@ -451,11 +498,29 @@ async fn ipc_loop(
                     continue;
                 }
 
-                if msg.get("event").and_then(|e| e.as_str()) != Some("property-change") {
+                let event = msg.get("event").and_then(|e| e.as_str()).unwrap_or("");
+                if event != "property-change" {
                     line.clear();
                     continue;
                 }
                 let prop = msg.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                // media-title 才是当前播放项的真实影片名（来自播放列表 EXTINF）。
+                // 窗口标题以它为唯一来源，避免 playlist-pos 初始值与实际播放项不同步。
+                if prop == "media-title" {
+                    if let Some(title) = msg
+                        .get("value")
+                        .and_then(|v| v.as_str())
+                        .map(|value| value.trim())
+                        .filter(|value| !value.is_empty())
+                    {
+                        let cmd = serde_json::json!({ "command": ["set_property", "title", title] });
+                        if let Err(e) = writer.write_all(format!("{}\n", cmd).as_bytes()).await {
+                            tracing::warn!("设置 MPV 窗口标题失败: {}", e);
+                        }
+                    }
+                    line.clear();
+                    continue;
+                }
                 let value = msg.get("value").and_then(|v| v.as_f64());
                 if let Some(v) = value {
                     properties.insert(prop.to_string(), v);
@@ -514,6 +579,7 @@ async fn ipc_loop(
     _app: AppHandle,
     _pipe_name: String,
     _item_guids: Vec<String>,
+    _start_index: usize,
     _pending: PendingMap,
     _cmd_slot: Arc<Mutex<Option<CmdSender>>>,
     _running: Arc<AtomicBool>,

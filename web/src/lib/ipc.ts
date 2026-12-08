@@ -109,6 +109,7 @@ export interface MediaItem {
   vote_average?: string | number | null;
   content_rating?: string | null;
   is_favorite?: number | boolean;
+  is_watched?: number | boolean;
   watched?: number;
   watched_ts?: number;
   ts?: number;
@@ -220,6 +221,7 @@ export interface ServerUser {
   is_banned?: boolean;
   banned_until?: number;
   last_login_time?: number;
+  media_permission?: number;
   sources?: Array<{ source: string; source_name: string }>;
   mediadb_list?: Array<{ guid: string; title: string }>;
 }
@@ -234,11 +236,57 @@ export interface ServerInfo {
   gpu_prefer: number;
   cpu_allow_decoding: number;
   meta_dir: string;
+  meta_dir_vol_index?: number;
   mediasrv_cache_dir: string;
+  mediasrv_cache_vol_index?: number;
   direct_link_enable: number;
   direct_link_allowed_level: number;
   supported_languages: string[];
   default_language: string;
+  [key: string]: unknown;
+}
+
+export interface GpuInfo {
+  sequence: number;
+  model: string;
+}
+
+export interface StorageVolume {
+  index: number;
+  size: number;
+  used: number;
+  state: number;
+  sysname?: string;
+  uuid?: string;
+  voltype?: number;
+}
+
+export interface StorageVols {
+  vols: StorageVolume[];
+  total: number;
+  default_vol_index: number;
+}
+
+export interface AuthDir {
+  path: string;
+  storageType?: number;
+  uname?: string;
+  type?: number;
+  [key: string]: unknown;
+}
+
+export interface AuthDirList {
+  isFnOS: boolean;
+  authDirList: AuthDir[];
+}
+
+export interface FolderEntry {
+  filename: string;
+  is_dir: boolean;
+  file_size?: number;
+  trim_name?: string;
+  trim_id?: string;
+  [key: string]: unknown;
 }
 
 export interface TmdbArtwork {
@@ -382,8 +430,28 @@ export const api = {
   mdbDelete: (guid: string) => invoke<void>("mdb_delete", { guid }),
   taskScheduleList: () => invoke<ScheduleTask[]>("task_schedule_list"),
   taskRunning: () => invoke<ScheduleTask[]>("task_running"),
+  taskScheduleSetting: () => invoke<{ task_switch?: string }>("task_schedule_setting"),
+  taskScheduleSet: (taskSwitch: string) =>
+    invoke<unknown>("task_schedule_set", { taskSwitch }),
   userList: () => invoke<ServerUser[]>("user_list"),
+  userCreate: (payload: Record<string, unknown>) =>
+    invoke<unknown>("user_create", { payload }),
+  userUpdate: (guid: string, payload: Record<string, unknown>) =>
+    invoke<unknown>("user_update", { guid, payload }),
+  userDelete: (guid: string) => invoke<void>("user_delete", { guid }),
+  userDefaultPermission: () =>
+    invoke<{ media_permission: number; mediadb_list: Array<{ guid: string; title: string }> }>(
+      "user_default_permission",
+    ),
+  userUpdateDefaultPermission: (payload: Record<string, unknown>) =>
+    invoke<unknown>("user_update_default_permission", { payload }),
   serverInfo: () => invoke<ServerInfo>("server_info"),
+  serverUpdate: (payload: Record<string, unknown>) =>
+    invoke<unknown>("server_update", { payload }),
+  serverGpuList: () => invoke<GpuInfo[]>("server_gpu_list"),
+  serverAllVols: () => invoke<StorageVols>("server_all_vols"),
+  serverAuthorizedDirs: () => invoke<AuthDirList>("server_authorized_dirs"),
+  serverPath: (path: string) => invoke<FolderEntry[]>("server_path", { path }),
   searchRebuild: () => invoke<void>("search_rebuild"),
   changePassword: (password: string) =>
     invoke<unknown>("change_password", { password }),
@@ -402,6 +470,8 @@ export const api = {
     invoke<void>("item_save_edit", { payload }),
   itemRefresh: (itemGuid: string) =>
     invoke<void>("item_refresh", { itemGuid }),
+  itemWatched: (guid: string, watched: boolean) =>
+    invoke<void>("item_watched", { guid, watched }),
   itemDelete: (guid: string, deleteFile = false) =>
     invoke<void>("item_delete", { guid, deleteFile }),
   scrapUnscrap: (guid: string) =>

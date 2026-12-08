@@ -340,6 +340,7 @@ export default function HomePage({ onNavigate }: Props) {
                   release_date: item.year ? `${item.year}-01-01` : "",
                   vote_average: item.rating,
                 }}
+                onNavigate={onNavigate}
                 onOpen={() => onNavigate({ name: "detail", guid: item.guid })}
               />
             ))}

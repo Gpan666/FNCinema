@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   api,
   type Genre,
@@ -18,12 +18,14 @@ import {
   yearOf,
 } from "../lib/media";
 import { useImage } from "../lib/useImage";
+import { useAppearance } from "../lib/appearance";
 import { EmptyState, EpisodeCard, GridSkeleton } from "./cards";
-import { HeartIcon, PlayIcon } from "./icons";
+import { EyeIcon, HeartIcon, MoreIcon, PlayIcon } from "./icons";
 
 interface Props {
   guid: string;
   onNavigate: (route: Route) => void;
+  initialDialog?: DialogKind;
 }
 
 type DialogKind = "manage" | "match" | "edit" | "delete" | "unscrap" | null;
@@ -36,6 +38,8 @@ async function loadGenres() {
 
 /** 已加载过的演职人员缓存，避免每次进入详情页都重新请求 TMDB。 */
 const creditsCache = new Map<string, TmdbCredits>();
+/** 服务器自带的演职人员缓存（未配置 TMDB 或 TMDB 无数据时使用） */
+const peopleCache = new Map<string, Person[]>();
 
 function isFavorite(item?: MediaItem | null) {
   const value = item?.is_favorite;
@@ -55,6 +59,321 @@ async function resolveRoot(start: string) {
     guard += 1;
   }
   return item;
+}
+
+/** 季卡片：对齐官方 Web 详情页的多季展示（海报 + 季名 + 集数/年份），
+ *  悬停提供播放 / 观看标记 / 三点菜单，与其他竖屏海报保持一致。 */
+function SeasonCard({
+  season,
+  active,
+  onClick,
+  onAction,
+}: {
+  season: MediaItem;
+  active: boolean;
+  onClick: () => void;
+  onAction: (kind: "match" | "edit" | "delete" | "unscrap") => void;
+}) {
+  const poster = useImage(firstImage(season.poster) || firstImage(season.posters), 420);
+  const count = season.local_number_of_episodes ?? season.number_of_episodes ?? 0;
+  const year = yearOf(season);
+  const appearance = useAppearance();
+  const [watched, setWatched] = useState(Boolean(season.watched ?? season.is_watched));
+  const [busy, setBusy] = useState<"play" | "watched" | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [note, setNote] = useState("");
+  const cardRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setWatched(Boolean(season.watched ?? season.is_watched));
+  }, [season.guid, season.watched, season.is_watched]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (cardRef.current && !cardRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [menuOpen]);
+
+  function notify(text: string) {
+    setNote(text);
+    window.setTimeout(() => setNote(""), 2200);
+  }
+
+  async function play() {
+    if (busy) return;
+    setBusy("play");
+    try {
+      await api.playMovie(season.guid);
+    } catch (e) {
+      notify(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleWatched() {
+    if (busy) return;
+    const next = !watched;
+    setWatched(next);
+    setBusy("watched");
+    try {
+      await api.itemWatched(season.guid, next);
+    } catch (e) {
+      setWatched(!next);
+      notify(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function refreshMeta() {
+    setMenuOpen(false);
+    try {
+      await api.itemRefresh(season.guid);
+      notify("已提交元数据刷新");
+    } catch (e) {
+      notify(String(e));
+    }
+  }
+
+  return (
+    <div
+      ref={cardRef}
+      role="button"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onClick();
+      }}
+      className="group relative block min-w-0 cursor-pointer text-left outline-none"
+    >
+      <div
+        className={`relative aspect-[2/3] rounded-xl bg-white/[0.04] ring-1 transition ${
+          active
+            ? "ring-2 ring-sky-400"
+            : "ring-white/[0.06] group-hover:ring-white/25"
+        }`}
+      >
+        <div className="absolute inset-0 overflow-hidden rounded-xl">
+          {poster ? (
+            <img
+              src={poster}
+              alt={season.title}
+              draggable={false}
+              className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.04]"
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center text-[12px] text-white/25">
+              暂无封面
+            </div>
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent opacity-0 transition group-hover:opacity-100" />
+        </div>
+
+        {active && (
+          <span className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-sky-500 text-white shadow">
+            <svg viewBox="0 0 24 24" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="3.2">
+              <path d="M5 12.5l4.5 4.5L19 7" />
+            </svg>
+          </span>
+        )}
+
+        {/* 悬停操作：播放 / 观看标记 / 三点菜单 */}
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:pointer-events-auto group-hover:opacity-100">
+          <button
+            type="button"
+            aria-label="播放本季"
+            title="播放本季"
+            onClick={(e) => {
+              e.stopPropagation();
+              play();
+            }}
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white ring-1 ring-white/25 backdrop-blur transition hover:bg-black/70"
+          >
+            {busy === "play" ? (
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+            ) : (
+              <PlayIcon className="ml-0.5 h-4 w-4" />
+            )}
+          </button>
+        </div>
+
+        <div
+          className={`absolute inset-x-2 bottom-2 flex items-center ${
+            appearance.watched ? "justify-between" : "justify-end"
+          } opacity-0 transition group-hover:opacity-100`}
+        >
+          {appearance.watched && (
+            <button
+              type="button"
+              aria-label={watched ? "标记本季为未看" : "标记本季为已看"}
+              title={watched ? "标记本季为未看" : "标记本季为已看"}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleWatched();
+              }}
+              className={`flex h-7 w-7 items-center justify-center rounded-full ring-1 backdrop-blur transition ${
+                watched
+                  ? "bg-sky-500/85 text-white ring-sky-300/40 hover:bg-sky-500"
+                  : "bg-black/55 text-white/85 ring-white/20 hover:bg-black/75 hover:text-white"
+              }`}
+            >
+              {busy === "watched" ? (
+                <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+              ) : (
+                <EyeIcon className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="更多操作"
+            title="更多操作"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen((open) => !open);
+            }}
+            className={`flex h-7 w-7 items-center justify-center rounded-full ring-1 backdrop-blur transition ${
+              menuOpen
+                ? "bg-white/90 text-black ring-white/50"
+                : "bg-black/55 text-white/85 ring-white/20 hover:bg-black/75 hover:text-white"
+            }`}
+          >
+            <MoreIcon className="h-4 w-4" />
+          </button>
+        </div>
+
+        {menuOpen && (
+          <div
+            className="absolute bottom-10 right-1 z-30 w-[168px] rounded-xl border border-white/10 bg-[#202229]/95 p-1.5 shadow-2xl backdrop-blur"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <PosterMenuItem
+              label="手动匹配影片"
+              onClick={() => {
+                setMenuOpen(false);
+                onAction("match");
+              }}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <path d="m4 20 4.5-1 9.8-9.8a2 2 0 0 0-2.8-2.8L5.7 16.2 4 20z" />
+                  <path d="M14 7.5l2.5 2.5" />
+                </svg>
+              }
+            />
+            <PosterMenuItem
+              label="解除匹配影片"
+              onClick={() => {
+                setMenuOpen(false);
+                onAction("unscrap");
+              }}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <path d="M4 4l16 16" />
+                  <path d="M9.5 5.5A6.5 6.5 0 0 1 20 12c-.4.9-1.2 1.9-2.2 2.8" />
+                  <path d="M6.1 7.6C4.6 8.9 3.5 10.5 3 12a6.5 6.5 0 0 0 10.9 3.1" />
+                </svg>
+              }
+            />
+            <div className="my-1 h-px bg-white/10" />
+            <PosterMenuItem
+              label="刷新元数据"
+              onClick={refreshMeta}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <path d="M20 11a8 8 0 1 0-2.3 6.3" />
+                  <path d="M20 4v6h-6" />
+                </svg>
+              }
+            />
+            <PosterMenuItem
+              label="编辑元数据"
+              onClick={() => {
+                setMenuOpen(false);
+                onAction("edit");
+              }}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <rect x="4" y="3.5" width="16" height="17" rx="2.5" />
+                  <path d="M8 8.5h8M8 12h8M8 15.5h5" />
+                </svg>
+              }
+            />
+            <div className="my-1 h-px bg-white/10" />
+            <PosterMenuItem
+              danger
+              label="删除"
+              onClick={() => {
+                setMenuOpen(false);
+                onAction("delete");
+              }}
+              icon={
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7">
+                  <path d="M4 7h16" />
+                  <path d="M9 7V4.5h6V7" />
+                  <path d="M6.5 7l.8 12.5a1.5 1.5 0 0 0 1.5 1.4h6.4a1.5 1.5 0 0 0 1.5-1.4L17.5 7" />
+                  <path d="M10 11v6M14 11v6" />
+                </svg>
+              }
+            />
+          </div>
+        )}
+
+        {note && (
+          <div className="absolute inset-x-2 top-2 z-40 rounded-lg bg-black/75 px-2 py-1.5 text-center text-[11px] leading-4 text-white/90 backdrop-blur">
+            {note}
+          </div>
+        )}
+      </div>
+      <div
+        className={`mt-2 truncate text-[13px] font-medium ${
+          active ? "text-sky-300" : "text-white/85"
+        }`}
+      >
+        {season.title || `第 ${season.season_number} 季`}
+      </div>
+      <div className="mt-0.5 text-[11.5px] text-white/40">
+        {count ? `共 ${count} 集` : "暂无剧集"}
+        {appearance.year && year ? ` · ${year}` : ""}
+      </div>
+    </div>
+  );
+}
+
+/** 季卡片菜单项（与海报卡片视觉一致） */
+function PosterMenuItem({
+  icon,
+  label,
+  danger,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition hover:bg-white/10 ${
+        danger ? "text-red-300 hover:bg-red-500/15" : "text-white/80 hover:text-white"
+      }`}
+    >
+      <span className="flex h-4 w-4 shrink-0 items-center justify-center text-white/55">
+        {icon}
+      </span>
+      {label}
+    </button>
+  );
 }
 
 /* ---------- 规格标签 ---------- */
@@ -111,7 +430,7 @@ function hdrMeta(value: string) {
   );
 }
 
-export default function DetailPage({ guid, onNavigate }: Props) {
+export default function DetailPage({ guid, onNavigate, initialDialog }: Props) {
   const [detail, setDetail] = useState<MediaItem | null>(null);
   const [initial, setInitial] = useState<MediaItem | null>(null);
   const [seasons, setSeasons] = useState<MediaItem[]>([]);
@@ -124,12 +443,15 @@ export default function DetailPage({ guid, onNavigate }: Props) {
   const [error, setError] = useState("");
   const [favBusy, setFavBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [dialog, setDialog] = useState<DialogKind>(null);
+  const [dialog, setDialog] = useState<DialogKind>(initialDialog ?? null);
+  /** 季卡片三点菜单的操作目标（为空时弹窗操作剧集本身） */
+  const [menuTarget, setMenuTarget] = useState<MediaItem | null>(null);
   const [notice, setNotice] = useState("");
   const [tmdbOn, setTmdbOn] = useState(false);
   const [tmdbArt, setTmdbArt] = useState<TmdbArtwork | null>(null);
   const [tmdbCredits, setTmdbCredits] = useState<TmdbCredits | null>(null);
   const [castExpanded, setCastExpanded] = useState(false);
+  const [playBusy, setPlayBusy] = useState(false);
 
   useEffect(() => {
     api
@@ -157,6 +479,9 @@ export default function DetailPage({ guid, onNavigate }: Props) {
         if (cancelled) return;
         setInitial(first);
         setDetail(root);
+        // 演职人员缓存随详情一起就位，避免每次进入先闪一下“暂无演职人员”
+        setTmdbCredits(creditsCache.get(root.guid) ?? null);
+        setPeople(peopleCache.get(root.guid) ?? []);
         setLoading(false);
 
         if (root.type === "TV") {
@@ -175,12 +500,20 @@ export default function DetailPage({ guid, onNavigate }: Props) {
             if (!cancelled) setGenres(value);
           })
           .catch(() => {});
-        api
-          .peopleList(root.guid)
-          .then((value) => {
-            if (!cancelled) setPeople(value ?? []);
-          })
-          .catch(() => {});
+        // 演职人员：命中缓存直接使用，避免每次进入都重新请求/重新闪一下
+        const cachedPeople = peopleCache.get(root.guid);
+        if (cachedPeople) {
+          if (!cancelled) setPeople(cachedPeople);
+        } else {
+          api
+            .peopleList(root.guid)
+            .then((value) => {
+              const list = value ?? [];
+              peopleCache.set(root.guid, list);
+              if (!cancelled) setPeople(list);
+            })
+            .catch(() => {});
+        }
       } catch (e) {
         if (!cancelled) {
           setError(String(e));
@@ -290,13 +623,16 @@ export default function DetailPage({ guid, onNavigate }: Props) {
   }, [detail?.guid, detail?.type, tmdbOn]);
 
   const effectivePeople = useMemo<Person[]>(() => {
-    if (tmdbCredits && (tmdbCredits.cast.length > 0 || tmdbCredits.crew.length > 0)) {
-      const crew: Person[] = tmdbCredits.crew.map((person) => ({
+    // 缓存优先：即使状态还没同步，也能直接渲染已缓存的演职人员
+    const credits =
+      tmdbCredits ?? (detail ? creditsCache.get(detail.guid) ?? null : null);
+    if (credits && (credits.cast.length > 0 || credits.crew.length > 0)) {
+      const crew: Person[] = credits.crew.map((person) => ({
         name: person.name,
         job: person.job || "",
         avatar: person.image || undefined,
       }));
-      const cast: Person[] = tmdbCredits.cast.map((person) => ({
+      const cast: Person[] = credits.cast.map((person) => ({
         name: person.name,
         job: "Actor",
         role: person.role || "",
@@ -305,8 +641,9 @@ export default function DetailPage({ guid, onNavigate }: Props) {
       }));
       return [...crew, ...cast];
     }
-    return people;
-  }, [tmdbCredits, people]);
+    if (people.length > 0) return people;
+    return detail ? peopleCache.get(detail.guid) ?? [] : [];
+  }, [tmdbCredits, people, detail]);
 
   const genreNames = useMemo(() => {
     const ids = detail?.genres ?? [];
@@ -340,8 +677,13 @@ export default function DetailPage({ guid, onNavigate }: Props) {
   const canExpandCast = cast.length > 12;
 
   function runPlay(itemGuid: string) {
+    if (playBusy) return;
     setError("");
-    api.playMovie(itemGuid).catch((e) => setError(String(e)));
+    setPlayBusy(true);
+    api
+      .playMovie(itemGuid)
+      .catch((e) => setError(String(e)))
+      .finally(() => setPlayBusy(false));
   }
 
   function showNotice(text: string) {
@@ -362,15 +704,9 @@ export default function DetailPage({ guid, onNavigate }: Props) {
 
   function playMain() {
     if (!detail) return;
-    if (detail.type !== "TV") {
-      runPlay(detail.guid);
-      return;
-    }
-    const target =
-      initial && episodes.some((ep) => ep.guid === initial.guid)
-        ? initial
-        : episodes[0];
-    if (target) runPlay(target.guid);
+    // 直接把剧集/电影条目交给服务器解析：play/info 对 TV 会返回上次观看的续播集，
+    // 对季/集条目返回该集，对电影返回电影本身。
+    runPlay(detail.guid);
   }
 
   async function toggleFavorite() {
@@ -422,10 +758,22 @@ export default function DetailPage({ guid, onNavigate }: Props) {
 
   if (!detail) return null;
 
+  /** 弹窗操作对象：季卡片菜单传入季条目，否则为当前剧集/电影 */
+  const dialogItem = menuTarget ?? detail;
+  const closeDialog = () => {
+    setDialog(null);
+    setMenuTarget(null);
+  };
+
   const fav = isFavorite(detail);
   const score = ratingOf(detail.vote_average);
   const year = yearOf(detail);
   const mainProgress = initial ? progressOf(initial) : 0;
+  // 剧集详情展示的是 TV 条目本身（无进度），用当前季剧集的观看进度判断是否续播
+  const canContinue =
+    detail.type === "TV"
+      ? mainProgress > 0 || episodes.some((ep) => progressOf(ep) > 0)
+      : mainProgress > 0;
   const hasSpecs =
     specs.resolutions.length + specs.hdr.length + specs.audio.length > 0;
 
@@ -477,11 +825,15 @@ export default function DetailPage({ guid, onNavigate }: Props) {
               <div className="mt-5 flex items-center gap-3">
                 <button
                   onClick={playMain}
-                  disabled={detail.type === "TV" && episodes.length === 0}
-                  className="flex items-center gap-2 rounded-full bg-white px-6 py-2.5 text-[13px] font-semibold text-black transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-40"
+                  disabled={playBusy}
+                  className="flex items-center gap-2 rounded-full bg-white px-6 py-2.5 text-[13px] font-semibold text-black transition hover:bg-white/90 disabled:cursor-wait disabled:opacity-70"
                 >
-                  <PlayIcon className="h-4 w-4" />
-                  {mainProgress > 0 ? "继续播放" : "播放"}
+                  {playBusy ? (
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black/80" />
+                  ) : (
+                    <PlayIcon className="h-4 w-4" />
+                  )}
+                  {playBusy ? "正在启动播放器…" : canContinue ? "继续播放" : "播放"}
                 </button>
                 <button
                   onClick={toggleFavorite}
@@ -517,6 +869,7 @@ export default function DetailPage({ guid, onNavigate }: Props) {
                             label="管理剧集"
                             onClick={() => {
                               setMenuOpen(false);
+                              setMenuTarget(null);
                               setDialog("manage");
                             }}
                           />
@@ -526,6 +879,7 @@ export default function DetailPage({ guid, onNavigate }: Props) {
                           label="手动匹配影片"
                           onClick={() => {
                             setMenuOpen(false);
+                            setMenuTarget(null);
                             setDialog("match");
                           }}
                         />
@@ -534,6 +888,7 @@ export default function DetailPage({ guid, onNavigate }: Props) {
                           label="解除匹配影片"
                           onClick={() => {
                             setMenuOpen(false);
+                            setMenuTarget(null);
                             setDialog("unscrap");
                           }}
                         />
@@ -543,6 +898,7 @@ export default function DetailPage({ guid, onNavigate }: Props) {
                           label="编辑元数据"
                           onClick={() => {
                             setMenuOpen(false);
+                            setMenuTarget(null);
                             setDialog("edit");
                           }}
                         />
@@ -553,6 +909,7 @@ export default function DetailPage({ guid, onNavigate }: Props) {
                           danger
                           onClick={() => {
                             setMenuOpen(false);
+                            setMenuTarget(null);
                             setDialog("delete");
                           }}
                         />
@@ -691,23 +1048,35 @@ export default function DetailPage({ guid, onNavigate }: Props) {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-[15px] font-semibold text-white/90">剧集</h2>
               {seasons.length > 1 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {seasons.map((season) => (
-                    <button
-                      key={season.guid}
-                      onClick={() => setSeasonGuid(season.guid)}
-                      className={`rounded-full px-3 py-1.5 text-[11.5px] transition ${
-                        season.guid === seasonGuid
-                          ? "bg-white text-black"
-                          : "bg-white/[0.06] text-white/50 hover:bg-white/[0.12] hover:text-white/80"
-                      }`}
-                    >
-                      {season.title || `第 ${season.season_number} 季`}
-                    </button>
-                  ))}
-                </div>
+                <span className="text-[11.5px] text-white/35">共 {seasons.length} 季</span>
               )}
             </div>
+
+            {/* 多季剧集：先展示季卡片（官方 Web 同款），选中后再展示该季剧集 */}
+            {seasons.length > 1 && (
+              <div className="mb-7 grid grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-4">
+                {seasons.map((season) => (
+                  <SeasonCard
+                    key={season.guid}
+                    season={season}
+                    active={season.guid === seasonGuid}
+                    onClick={() => setSeasonGuid(season.guid)}
+                    onAction={(kind) => {
+                      setMenuTarget(season);
+                      setDialog(kind);
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+
+            {seasons.length > 1 && seasonGuid && (
+              <div className="mb-3 text-[12px] text-white/40">
+                {seasons.find((season) => season.guid === seasonGuid)?.title || "本季"} ·{" "}
+                {episodesLoading ? "加载中…" : `共 ${episodes.length} 集`}
+              </div>
+            )}
+
             {episodesLoading ? (
               <GridSkeleton count={6} />
             ) : episodes.length > 0 ? (
@@ -738,9 +1107,9 @@ export default function DetailPage({ guid, onNavigate }: Props) {
       {dialog === "manage" && (
         <ManageEpisodesDialog
           guid={seasonGuid || detail.guid}
-          onClose={() => setDialog(null)}
+          onClose={closeDialog}
           onDone={() => {
-            setDialog(null);
+            closeDialog();
             showNotice("剧集修改已提交");
           }}
         />
@@ -749,10 +1118,11 @@ export default function DetailPage({ guid, onNavigate }: Props) {
       {dialog === "match" && (
         <MatchDialog
           detail={detail}
-          seasonGuid={seasonGuid}
-          onClose={() => setDialog(null)}
+          seasonGuid={menuTarget ? menuTarget.guid : seasonGuid}
+          initialSeason={menuTarget?.season_number}
+          onClose={closeDialog}
           onDone={() => {
-            setDialog(null);
+            closeDialog();
             showNotice("已提交手动匹配");
           }}
         />
@@ -760,26 +1130,32 @@ export default function DetailPage({ guid, onNavigate }: Props) {
 
       {dialog === "edit" && (
         <EditMetadataDialog
-          guid={detail.guid}
-          poster={poster}
+          guid={dialogItem.guid}
+          poster={
+            menuTarget
+              ? firstImage(dialogItem.poster) || firstImage(dialogItem.posters) || ""
+              : poster
+          }
           fallback={{
-            title: detail.title || "",
-            overview: detail.overview || "",
-            rating: Number(detail.vote_average ?? 0),
+            title: dialogItem.title || "",
+            overview: dialogItem.overview || "",
+            rating: Number(dialogItem.vote_average ?? 0),
           }}
-          onClose={() => setDialog(null)}
+          onClose={closeDialog}
           onSaved={(form) => {
-            setDetail((current) =>
-              current
-                ? {
-                    ...current,
-                    title: form.title,
-                    overview: form.overview,
-                    vote_average: Number(form.rating) || 0,
-                  }
-                : current,
-            );
-            setDialog(null);
+            if (!menuTarget) {
+              setDetail((current) =>
+                current
+                  ? {
+                      ...current,
+                      title: form.title,
+                      overview: form.overview,
+                      vote_average: Number(form.rating) || 0,
+                    }
+                  : current,
+              );
+            }
+            closeDialog();
             showNotice("元数据已保存");
           }}
         />
@@ -787,11 +1163,20 @@ export default function DetailPage({ guid, onNavigate }: Props) {
 
       {dialog === "delete" && (
         <DeleteDialog
-          title={detail.title || ""}
-          onClose={() => setDialog(null)}
+          title={dialogItem.title || ""}
+          onClose={closeDialog}
           onConfirm={async (deleteFile) => {
-            await api.itemDelete(detail.guid, deleteFile);
-            onNavigate({ name: "home" });
+            await api.itemDelete(dialogItem.guid, deleteFile);
+            if (menuTarget) {
+              closeDialog();
+              showNotice("已删除");
+              api
+                .seasonList(detail.guid)
+                .then((list) => setSeasons(list ?? []))
+                .catch(() => {});
+            } else {
+              onNavigate({ name: "home" });
+            }
           }}
         />
       )}
@@ -801,10 +1186,10 @@ export default function DetailPage({ guid, onNavigate }: Props) {
           title="解除匹配影片"
           content="解除后将清除该条目已匹配的元数据，确定继续？"
           confirmText="解除匹配"
-          onClose={() => setDialog(null)}
+          onClose={closeDialog}
           onConfirm={async () => {
-            await api.scrapUnscrap(detail.guid);
-            setDialog(null);
+            await api.scrapUnscrap(dialogItem.guid);
+            closeDialog();
             showNotice("已解除匹配");
           }}
         />
@@ -1374,16 +1759,20 @@ function ManageEpisodesDialog({
 function MatchDialog({
   detail,
   seasonGuid,
+  initialSeason,
   onClose,
   onDone,
 }: {
   detail: MediaItem;
   seasonGuid: string;
+  initialSeason?: number;
   onClose: () => void;
   onDone: () => void;
 }) {
-  const [keyword, setKeyword] = useState(detail.original_title || detail.title || "");
-  const [season, setSeason] = useState(String(detail.season_number ?? 1));
+  const [keyword, setKeyword] = useState(
+    detail.tv_title || detail.original_title || detail.title || "",
+  );
+  const [season, setSeason] = useState(String(initialSeason ?? detail.season_number ?? 1));
   const [episode, setEpisode] = useState("");
   const [results, setResults] = useState<Record<string, unknown>[]>([]);
   const [selected, setSelected] = useState<Record<string, unknown> | null>(null);

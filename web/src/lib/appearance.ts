@@ -4,6 +4,8 @@ export type ThemeMode = "system" | "light" | "dark";
 
 export interface AppearanceSettings {
   theme: ThemeMode;
+  year: boolean;
+  type: boolean;
   rating: boolean;
   watched: boolean;
   resolution: boolean;
@@ -13,6 +15,8 @@ const STORAGE_KEY = "fntv.appearance.v1";
 
 const DEFAULTS: AppearanceSettings = {
   theme: "dark",
+  year: true,
+  type: true,
   rating: true,
   watched: true,
   resolution: true,
@@ -29,6 +33,8 @@ function load(): AppearanceSettings {
         value.theme === "light" || value.theme === "system" || value.theme === "dark"
           ? value.theme
           : DEFAULTS.theme,
+      year: value.year !== false,
+      type: value.type !== false,
       rating: value.rating !== false,
       watched: value.watched !== false,
       resolution: value.resolution !== false,

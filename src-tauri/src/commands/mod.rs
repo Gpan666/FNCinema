@@ -560,6 +560,7 @@ pub async fn play(
         .play(
             &app,
             urls,
+            Vec::new(),
             item_guids,
             start_index,
             &headers,
@@ -740,6 +741,7 @@ pub async fn play_movie(
     let parent_guid = info["parent_guid"].as_str().unwrap_or("");
 
     let mut guids: Vec<String> = Vec::new();
+    let mut titles: Vec<String> = Vec::new();
     if kind == "Episode" && !parent_guid.is_empty() {
         let path = format!("/v/api/v1/episode/list/{}", parent_guid);
         if let Ok(list_resp) = client.get_json::<serde_json::Value>(&base, &path, &token).await {
@@ -752,6 +754,7 @@ pub async fn play_movie(
                 for item in list {
                     if let Some(guid) = item["guid"].as_str() {
                         guids.push(guid.to_string());
+                        titles.push(item_play_title(&item));
                     }
                 }
             }
@@ -769,6 +772,7 @@ pub async fn play_movie(
             for item in items {
                 if let Some(guid) = item["guid"].as_str() {
                     guids.push(guid.to_string());
+                    titles.push(item_play_title(&item));
                 }
             }
         }
@@ -776,6 +780,7 @@ pub async fn play_movie(
 
     if guids.is_empty() {
         guids.push(item_guid.clone());
+        titles.push(item_play_title(info.get("item").unwrap_or(&info)));
     }
     let start_index = guids
         .iter()
@@ -839,6 +844,7 @@ pub async fn play_movie(
         .play(
             &app,
             urls,
+            titles,
             guids,
             start_index,
             &headers,
@@ -847,6 +853,23 @@ pub async fn play_movie(
             start_seconds,
         )
         .await
+}
+
+/// 生成 MPV 窗口标题：电影用片名，剧集用「第 N 集 剧集名」。
+fn item_play_title(item: &serde_json::Value) -> String {
+    let title = item["title"]
+        .as_str()
+        .or_else(|| item["name"].as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let episode = item["episode_number"].as_u64();
+    match (episode, title.is_empty()) {
+        (Some(number), false) => format!("第 {} 集 {}", number, title),
+        (Some(number), true) => format!("第 {} 集", number),
+        (None, false) => title,
+        _ => String::new(),
+    }
 }
 
 /// 媒体库分类列表：/mediadb/list + /mediadb/sum，给每个分类补上条目数。
@@ -1359,6 +1382,106 @@ pub async fn user_list(state: State<'_, Arc<AppState>>) -> Result<serde_json::Va
     Ok(resp.data.unwrap_or_else(|| serde_json::json!([])))
 }
 
+/// 新增用户。
+#[tauri::command]
+pub async fn user_create(
+    payload: serde_json::Value,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .put_json(&base, "/v/api/v1/manager/user/create", &token, &payload)
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or(serde_json::Value::Null))
+}
+
+/// 更新用户信息与媒体库权限。
+#[tauri::command]
+pub async fn user_update(
+    guid: String,
+    payload: serde_json::Value,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .post_json(
+            &base,
+            &format!("/v/api/v1/manager/user/{}", guid),
+            &token,
+            &payload,
+        )
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or(serde_json::Value::Null))
+}
+
+/// 删除用户。
+#[tauri::command]
+pub async fn user_delete(
+    guid: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .delete_no_body(&base, &format!("/v/api/v1/manager/user/{}", guid), &token)
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(())
+}
+
+/// 新注册用户的默认媒体库权限。
+#[tauri::command]
+pub async fn user_default_permission(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .get_json(&base, "/v/api/v1/manager/template/permission", &token)
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or(serde_json::Value::Null))
+}
+
+/// 更新新注册用户的默认媒体库权限。
+#[tauri::command]
+pub async fn user_update_default_permission(
+    payload: serde_json::Value,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .post_json(
+            &base,
+            "/v/api/v1/manager/template/permission",
+            &token,
+            &payload,
+        )
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or(serde_json::Value::Null))
+}
+
 /// 服务器信息。
 #[tauri::command]
 pub async fn server_info(state: State<'_, Arc<AppState>>) -> Result<serde_json::Value, String> {
@@ -1367,6 +1490,148 @@ pub async fn server_info(state: State<'_, Arc<AppState>>) -> Result<serde_json::
     let resp: crate::fapi::ApiResponse<serde_json::Value> = state
         .client()
         .get_json(&base, "/v/api/v1/server/info", &token)
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or(serde_json::Value::Null))
+}
+
+/// 定时任务开关设置。
+#[tauri::command]
+pub async fn task_schedule_setting(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .post_json(
+            &base,
+            "/v/api/v1/task/schedule/getSetting",
+            &token,
+            &serde_json::json!({}),
+        )
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or(serde_json::Value::Null))
+}
+
+/// 更新定时任务开关。
+#[tauri::command]
+pub async fn task_schedule_set(
+    task_switch: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .post_json(
+            &base,
+            "/v/api/v1/task/schedule/set",
+            &token,
+            &serde_json::json!({ "task_switch": task_switch }),
+        )
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or(serde_json::Value::Null))
+}
+
+/// GPU 列表（服务端可能返回单个对象，这里统一成数组）。
+#[tauri::command]
+pub async fn server_gpu_list(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .get_json(&base, "/v/api/v1/server/gpu/list", &token)
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    let data = resp.data.unwrap_or(serde_json::Value::Null);
+    Ok(match data {
+        serde_json::Value::Null => serde_json::json!([]),
+        serde_json::Value::Array(_) => data,
+        other => serde_json::json!([other]),
+    })
+}
+
+/// 全部存储空间。
+#[tauri::command]
+pub async fn server_all_vols(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .get_json(&base, "/v/api/v1/server/allVols", &token)
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or(serde_json::Value::Null))
+}
+
+/// 影视应用已授权的媒体目录。
+#[tauri::command]
+pub async fn server_authorized_dirs(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .get_json(&base, "/v/api/v1/server/getAppAuthorizedDir", &token)
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or(serde_json::Value::Null))
+}
+
+/// 浏览服务器目录（仅限已授权目录及其子目录）。
+#[tauri::command]
+pub async fn server_path(
+    path: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .post_json(
+            &base,
+            "/v/api/v1/server/path",
+            &token,
+            &serde_json::json!({ "path": path }),
+        )
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(resp.data.unwrap_or_else(|| serde_json::json!([])))
+}
+
+/// 更新服务器设置（提交完整 server/info 对象）。
+#[tauri::command]
+pub async fn server_update(
+    payload: serde_json::Value,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let state = state.inner().clone();
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
+        .client()
+        .post_json(&base, "/v/api/v1/server/info", &token, &payload)
         .await?;
     if !resp.success {
         return Err(resp.message);
@@ -1528,6 +1793,32 @@ pub async fn item_refresh(
         .fapi
         .post_json(&base, "/v/api/v1/item/refresh", &token, &body)
         .await?;
+    if !resp.success {
+        return Err(resp.message);
+    }
+    Ok(())
+}
+
+/// 标记 / 取消标记为已看。
+#[tauri::command]
+pub async fn item_watched(
+    guid: String,
+    watched: bool,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let body = serde_json::json!({ "item_guid": guid });
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = if watched {
+        state
+            .fapi
+            .post_json(&base, "/v/api/v1/item/watched", &token, &body)
+            .await?
+    } else {
+        state
+            .fapi
+            .delete_json(&base, "/v/api/v1/item/watched", &token, &body)
+            .await?
+    };
     if !resp.success {
         return Err(resp.message);
     }

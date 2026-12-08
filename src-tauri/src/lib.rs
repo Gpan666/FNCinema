@@ -55,6 +55,16 @@ pub fn run() {
                 }
             });
 
+            // 预热内置 MPV（提前加载 exe/DLL 与配置缓存），缩短首次点击播放的等待
+            {
+                let resource_dir = app
+                    .path()
+                    .resource_dir()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                std::thread::spawn(move || crate::mpv::prewarm(&resource_dir));
+            }
+
             // 播放进度回传 NAS（对齐原版 handlers/plugins/media.ts 的 PROGRESS 分支）
             {
                 let state = state_clone.clone();
@@ -150,7 +160,19 @@ pub fn run() {
             commands::task_schedule_list,
             commands::task_running,
             commands::user_list,
+            commands::user_create,
+            commands::user_update,
+            commands::user_delete,
+            commands::user_default_permission,
+            commands::user_update_default_permission,
             commands::server_info,
+            commands::server_update,
+            commands::server_gpu_list,
+            commands::server_all_vols,
+            commands::server_authorized_dirs,
+            commands::server_path,
+            commands::task_schedule_setting,
+            commands::task_schedule_set,
             commands::search_rebuild,
             commands::change_password,
             commands::get_tmdb_settings,
@@ -162,6 +184,7 @@ pub fn run() {
             commands::item_edit_detail,
             commands::item_save_edit,
             commands::item_refresh,
+            commands::item_watched,
             commands::item_delete,
             commands::scrap_unscrap,
             commands::scrap_search,

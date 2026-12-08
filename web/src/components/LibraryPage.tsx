@@ -116,6 +116,7 @@ export default function LibraryPage({ ancestorGuid, title, onNavigate }: Props) 
             <PosterCard
               key={item.guid}
               item={item}
+              onNavigate={onNavigate}
               onOpen={() => onNavigate({ name: "detail", guid: item.guid })}
             />
           ))}

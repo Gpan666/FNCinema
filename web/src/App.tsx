@@ -82,7 +82,11 @@ export default function App() {
               />
             )}
             {route.name === "detail" && (
-              <DetailPage guid={route.guid} onNavigate={navigate} />
+              <DetailPage
+                guid={route.guid}
+                onNavigate={navigate}
+                initialDialog={route.dialog}
+              />
             )}
             {route.name === "search" && <SearchPage onNavigate={navigate} />}
             {route.name === "favorites" && <FavoritesPage onNavigate={navigate} />}
