@@ -134,6 +134,14 @@ impl MpvManager {
         if let Some(config_dir) = mpv.config_dir.as_ref() {
             args.push(format!("--config-dir={}", config_dir.to_string_lossy()));
         }
+        // thumbfast 会 spawn 一个 --no-config 的子 mpv 去 seek 出缩略图，
+        // 它默认从 PATH 找 mpv（本机没有），必须把内置 mpv 绝对路径注入。
+        // 用正斜杠避免 Lua script-opts 把反斜杠当转义。
+        let mpv_path_lua = mpv_path.to_string_lossy().replace('\\', "/");
+        args.push(format!(
+            "--script-opts-append=thumbfast-mpv_path={}",
+            mpv_path_lua
+        ));
         if start_index > 0 {
             args.push(format!("--playlist-start={}", start_index));
         }
@@ -352,12 +360,34 @@ fn prepare_user_config(bundled: &std::path::Path) -> Option<std::path::PathBuf> 
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
     let user_dir = base.join("mpv");
+
+    // 先补齐所有缺失文件（用户目录初始化）
     if let Err(e) = copy_missing(bundled, &user_dir) {
         tracing::warn!("同步 MPV 配置失败，直接使用随包配置: {}", e);
         return Some(bundled.to_path_buf());
     }
+
+    // 应用托管的脚本/配置必须随版本强制覆盖，否则升级后仍读旧文件。
+    // 对齐原仓库 synchronizeMpvConfig 的思路（托管文件覆盖，用户文件保留）。
+    for managed in MANAGED_CONFIG_FILES {
+        let src = bundled.join(managed);
+        let dst = user_dir.join(managed);
+        match std::fs::copy(&src, &dst) {
+            Ok(_) => tracing::debug!("同步托管 MPV 配置: {}", managed),
+            Err(e) => tracing::warn!("同步托管 MPV 配置失败 {}: {}", managed, e),
+        }
+    }
+
     Some(user_dir)
 }
+
+/// 由应用托管、每次启动必须用随包版本覆盖的文件（相对 portable_config）。
+/// 只列脚本和我们改过的配置；用户自己的 mpv.conf / input.conf 保持不动。
+const MANAGED_CONFIG_FILES: &[&str] = &[
+    "script-opts/uosc.conf",
+    "script-opts/thumbfast.conf",
+    "scripts/thumbfast/thumbfast.lua",
+];
 
 fn copy_missing(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     if !dst.exists() {
@@ -399,6 +429,32 @@ fn write_m3u(urls: &[String], titles: &[String]) -> Result<String, String> {
         &content,
     );
     Ok(path.to_string_lossy().to_string())
+}
+
+/// 播放结束时兜底构造最终进度快照。
+/// 优先用已节流的 last_status；若播放时长不足节流间隔（如看了几秒就关），
+/// 则用观察到的最新 time-pos/duration 现算一条，确保历史记录不丢。
+fn final_status(
+    properties: &HashMap<String, f64>,
+    item_guids: &[String],
+    current_index: usize,
+    last_status: &StatusMap,
+) -> Option<PlayStatus> {
+    if let Some(status) = last_status.lock().unwrap().clone() {
+        return Some(status);
+    }
+    let ts = properties.get("time-pos").copied().unwrap_or(0.0);
+    let duration = properties.get("duration").copied().unwrap_or(0.0);
+    if duration <= 0.0 {
+        return None;
+    }
+    let guid = item_guids.get(current_index).filter(|g| !g.is_empty())?.clone();
+    Some(PlayStatus {
+        item_guid: guid,
+        ts: ts.floor() as u64,
+        duration: duration.floor() as u64,
+        percentage: ((ts / duration) * 100.0).floor() as u32,
+    })
 }
 
 #[cfg(windows)]
@@ -475,9 +531,16 @@ async fn ipc_loop(
                 };
                 if exited {
                     tracing::info!("MPV 进程已退出");
+                    // 对齐原版 EXIT 事件：退出时强制回传最后一次进度。
+                    // 播放不足 15 秒时 last_status 可能为空，此时取已观察到的
+                    // 最新 time-pos/duration 现算一条，避免"看了几秒关掉就没记录"。
+                    if let Some(status) = final_status(&properties, &item_guids, current_index, &last_status) {
+                        let _ = app.emit("mpv-progress", status.clone());
+                        if let Some(handler) = handler.as_ref() {
+                            handler(status);
+                        }
+                    }
                     let _ = app.emit("mpv-exited", 0i32);
-                    // 不 reload Web UI：若停留在播放页会触发内置播放器自动播放，
-                    // 导致 MPV 被反复拉起。进度已回传服务器，页面下次导航时自然刷新。
                     break;
                 }
             }
@@ -528,16 +591,10 @@ async fn ipc_loop(
 
                 match prop {
                     "playlist-pos" => current_index = value.unwrap_or(0.0) as usize,
-                    "time-pos" => {
-                        if std::time::Instant::now()
-                            .duration_since(last_report)
-                            .as_millis()
-                            < PROGRESS_THROTTLE_MS as u128
-                        {
-                            line.clear();
-                            continue;
-                        }
-                        let ts = value.unwrap_or(0.0);
+                    "time-pos" | "duration" => {
+                        // 每次 time-pos 都刷新快照（退出时要靠它回传最终进度），
+                        // 但回传仍按 15 秒节流，避免刷屏。
+                        let ts = properties.get("time-pos").copied().unwrap_or(0.0);
                         let duration = properties.get("duration").copied().unwrap_or(0.0);
                         if duration <= 0.0 {
                             line.clear();
@@ -547,6 +604,14 @@ async fn ipc_loop(
                             Some(g) if !g.is_empty() => g.clone(),
                             _ => { line.clear(); continue; }
                         };
+                        let throttled = std::time::Instant::now()
+                            .duration_since(last_report)
+                            .as_millis()
+                            < PROGRESS_THROTTLE_MS as u128;
+                        if throttled && prop == "duration" {
+                            line.clear();
+                            continue;
+                        }
                         let status = PlayStatus {
                             item_guid: guid,
                             ts: ts.floor() as u64,
@@ -554,6 +619,10 @@ async fn ipc_loop(
                             percentage: ((ts / duration) * 100.0).floor() as u32,
                         };
                         *last_status.lock().unwrap() = Some(status.clone());
+                        if throttled {
+                            line.clear();
+                            continue;
+                        }
                         let _ = app.emit("mpv-progress", status.clone());
                         if let Some(handler) = handler.as_ref() {
                             handler(status);
