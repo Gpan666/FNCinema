@@ -282,11 +282,16 @@ fn image_list(value: &serde_json::Value) -> Vec<String> {
     }
 }
 
-/// 某条目的播放记录（服务端 play/list 台账）。
+/// 某条目的播放记录（续播集与进度）。
 ///
-/// 详情页的「继续播放 / 播放」按钮必须以服务端台账为准：
-/// 台账里没有这一条 = 没看过 = 显示「播放」；
-/// 有且进度未到片尾 = 显示「继续播放」，并从记录里的那一集、那个进度续播。
+/// 必须用 `play/info` 而不是 `play/list`：
+///   · `play/list` 是「最近播放」台账，**每部剧只保留一条记录**，
+///     会被其它客户端/误播覆盖，无法可靠判断"上次看到哪一集"；
+///   · `play/info` 传 TV/季 guid 时，服务端会直接返回该剧上次观看的
+///     那一集（Episode）及其 ts —— 这也是官方 Web 端详情页「继续播放」的做法。
+///
+/// 返回值里 guid 是服务端解析出的「实际要播的条目」：
+/// 剧集为具体某一集，电影为电影本身。
 #[tauri::command]
 pub async fn play_progress(
     guid: String,
@@ -294,65 +299,39 @@ pub async fn play_progress(
 ) -> Result<serde_json::Value, String> {
     let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
     let client = state.client();
-    let play: serde_json::Value = client
-        .get_json(&base, "/v/api/v1/play/list", &token)
-        .await?
-        .data
-        .unwrap_or_else(|| serde_json::json!([]));
-    let plays = play.as_array().cloned().unwrap_or_default();
-
-    // 台账里的每条记录：guid 是"上次看的那一集"，tv_title 是剧名。
-    // 详情页给的是剧（TV）或电影（Movie）条目，所以按剧名 + 集号归属匹配。
-    let item = client
-        .get_json::<serde_json::Value>(&base, &format!("/v/api/v1/item/{}", guid), &token)
-        .await
-        .ok()
-        .and_then(|r| r.data);
-    let title = item
-        .as_ref()
-        .and_then(|i| non_empty_str(&i["title"]))
-        .unwrap_or_default();
-
-    // 优先匹配同名的电影条目（guid 精确匹配）
-    if let Some(hit) = plays
-        .iter()
-        .find(|p| p["guid"].as_str().unwrap_or_default() == guid)
-    {
-        return Ok(progress_entry(hit));
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = client
+        .post_json(
+            &base,
+            "/v/api/v1/play/info",
+            &token,
+            &serde_json::json!({ "item_guid": guid }),
+        )
+        .await?;
+    if !resp.success {
+        return Err(resp.message);
     }
-    // 剧集：按剧名匹配，取进度最大（最近）的一条
-    if !title.is_empty() {
-        let mut candidates: Vec<&serde_json::Value> = plays
-            .iter()
-            .filter(|p| {
-                let tv_title = non_empty_str(&p["tv_title"]).unwrap_or_default();
-                let p_title = non_empty_str(&p["title"]).unwrap_or_default();
-                tv_title == title || p_title == title
-            })
-            .collect();
-        candidates.sort_by_key(|p| p["ts"].as_u64().unwrap_or(0));
-        if let Some(hit) = candidates.last() {
-            return Ok(progress_entry(hit));
-        }
-    }
-    Ok(serde_json::json!({ "hasProgress": false }))
+    let Some(data) = resp.data else {
+        return Ok(serde_json::json!({ "hasProgress": false }));
+    };
+    Ok(progress_from_play_info(&data))
 }
 
-/// play/list 的一条记录 → 统一的前端结构。
-fn progress_entry(p: &serde_json::Value) -> serde_json::Value {
-    let ts = p["ts"].as_u64().unwrap_or(0);
-    let duration = p["duration"].as_u64().unwrap_or(0);
+/// play/info 的响应 → 统一的前端结构。
+fn progress_from_play_info(data: &serde_json::Value) -> serde_json::Value {
+    let item = &data["item"];
+    let ts = data["ts"].as_u64().unwrap_or(0);
+    let duration = item["duration"].as_u64().unwrap_or(0);
     // 进度接近片尾视为已看完 → 显示「播放」而不是「继续播放」
     let has_progress = ts > 0 && duration > 0 && ts + 30 < duration;
     serde_json::json!({
         "hasProgress": has_progress,
-        "guid": p["guid"].as_str().unwrap_or_default(),
+        "guid": data["guid"].as_str().unwrap_or_default(),
         "ts": ts,
         "duration": duration,
-        "title": p["title"].as_str().unwrap_or_default(),
-        "tvTitle": p["tv_title"].as_str().unwrap_or_default(),
-        "seasonNumber": p["season_number"].as_u64().unwrap_or(0),
-        "episodeNumber": p["episode_number"].as_u64().unwrap_or(0),
+        "title": item["title"].as_str().unwrap_or_default(),
+        "tvTitle": item["tv_title"].as_str().unwrap_or_default(),
+        "seasonNumber": item["season_number"].as_u64().unwrap_or(0),
+        "episodeNumber": item["episode_number"].as_u64().unwrap_or(0),
     })
 }
 

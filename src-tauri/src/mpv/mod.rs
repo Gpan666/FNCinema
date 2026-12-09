@@ -138,8 +138,15 @@ impl MpvManager {
         }
         // thumbfast 会 spawn 一个 --no-config 的子 mpv 去 seek 出缩略图，
         // 它默认从 PATH 找 mpv（本机没有），必须把内置 mpv 绝对路径注入。
-        // 用正斜杠避免 Lua script-opts 把反斜杠当转义。
-        let mpv_path_lua = mpv_path.to_string_lossy().replace('\\', "/");
+        // Tauri 的 resource_dir 可能是 `\\?\F:\...` 形式，直接转正斜杠会得到
+        // `//?/F:/...`，子进程无法启动；先去掉 verbatim 前缀再转正斜杠。
+        // 另外 Lua script-opts 会把反斜杠当转义，也必须用正斜杠。
+        let raw_path = mpv_path.to_string_lossy();
+        let plain_path = raw_path
+            .strip_prefix(r"\\?\")
+            .or_else(|| raw_path.strip_prefix("//?/"))
+            .unwrap_or(&raw_path);
+        let mpv_path_lua = plain_path.replace('\\', "/");
         args.push(format!(
             "--script-opts-append=thumbfast-mpv_path={}",
             mpv_path_lua
@@ -382,11 +389,16 @@ fn prepare_user_config(bundled: &std::path::Path) -> Option<std::path::PathBuf> 
     for managed in MANAGED_CONFIG_FILES {
         let src = bundled.join(managed);
         let dst = user_dir.join(managed);
+        if let Some(parent) = dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         match std::fs::copy(&src, &dst) {
             Ok(_) => tracing::debug!("同步托管 MPV 配置: {}", managed),
             Err(e) => tracing::warn!("同步托管 MPV 配置失败 {}: {}", managed, e),
         }
     }
+
+    cleanup_stale_script_dirs(&user_dir);
 
     Some(user_dir)
 }
@@ -396,8 +408,46 @@ fn prepare_user_config(bundled: &std::path::Path) -> Option<std::path::PathBuf> 
 const MANAGED_CONFIG_FILES: &[&str] = &[
     "script-opts/uosc.conf",
     "script-opts/thumbfast.conf",
-    "scripts/thumbfast/thumbfast.lua",
+    "scripts/thumbfast.lua",
+    // 自定义脚本：无边框窗口的最大化（保留任务栏）
+    "scripts/fntv_winmax.lua",
+    // 改过最大化按钮行为，必须随版本覆盖，否则升级无效
+    "scripts/uosc/elements/TopBar.lua",
 ];
+
+/// 旧版本把 thumbfast 放成 scripts/thumbfast/thumbfast.lua，升级后该目录
+/// 没有 main.* 会被 mpv 当成脚本加载并报错。这里清理这种遗留目录。
+fn cleanup_stale_script_dirs(user_dir: &std::path::Path) {
+    let stale = user_dir.join("scripts").join("thumbfast");
+    let Ok(meta) = std::fs::metadata(&stale) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&stale) else {
+        return;
+    };
+    let mut items: Vec<std::path::PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        items.push(entry.path());
+    }
+    // 只清理“仅含一份旧 thumbfast.lua”的目录，避免误删用户自己的脚本
+    let only_stale_lua = items.iter().all(|p| {
+        p.file_name().and_then(|n| n.to_str()) == Some("thumbfast.lua")
+            && std::fs::metadata(p).map(|m| m.is_file()).unwrap_or(false)
+    });
+    if !only_stale_lua {
+        return;
+    }
+    for item in &items {
+        let _ = std::fs::remove_file(item);
+    }
+    match std::fs::remove_dir(&stale) {
+        Ok(_) => tracing::info!("清理旧版 thumbfast 目录: {}", stale.display()),
+        Err(e) => tracing::warn!("清理旧版 thumbfast 目录失败 {}: {}", stale.display(), e),
+    }
+}
 
 fn copy_missing(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     if !dst.exists() {

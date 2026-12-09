@@ -712,10 +712,9 @@ export default function DetailPage({ guid, onNavigate, initialDialog }: Props) {
 
   function playMain() {
     if (!detail) return;
-    // 有续播记录 → 直接播台账里"上次看的那一集"（后端会从该集的进度继续）；
-    // 没有 → 播当前条目本身。
-    const target = progress?.hasProgress && progress.guid ? progress.guid : detail.guid;
-    runPlay(target);
+    // 直接播当前条目：后端 play/info 对剧/季会解析出「上次看到的那一集」，
+    // 并从那一集的进度续播；电影则从自身进度续播。
+    runPlay(detail.guid);
   }
 
   async function toggleFavorite() {

@@ -22,9 +22,13 @@ function TopBar:init()
 
 	local function maximized_command()
 		if state.platform == 'windows' then
-			mp.command(state.border
-				and (state.fullscreen and 'set fullscreen no;cycle window-maximized' or 'cycle window-maximized')
-				or 'set window-maximized no;cycle fullscreen')
+			if state.border then
+				mp.command(state.fullscreen and 'set fullscreen no;cycle window-maximized' or 'cycle window-maximized')
+			else
+				-- 无边框窗口的系统最大化会覆盖任务栏，改用 fntv_winmax 脚本
+				-- 把窗口铺到显示器工作区（窗口最大化且保留任务栏）。
+				mp.commandv('script-message-to', 'fntv_winmax', 'toggle')
+			end
 		else
 			mp.command(state.fullormaxed and 'set fullscreen no;set window-maximized no' or 'set window-maximized yes')
 		end
