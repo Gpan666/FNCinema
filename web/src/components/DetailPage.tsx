@@ -452,6 +452,8 @@ export default function DetailPage({ guid, onNavigate, initialDialog }: Props) {
   const [tmdbCredits, setTmdbCredits] = useState<TmdbCredits | null>(null);
   const [castExpanded, setCastExpanded] = useState(false);
   const [playBusy, setPlayBusy] = useState(false);
+  /** 服务端播放记录（play/list 台账）：决定「继续播放 / 播放」与续播起点 */
+  const [progress, setProgress] = useState<Awaited<ReturnType<typeof api.playProgress>> | null>(null);
 
   useEffect(() => {
     api
@@ -479,7 +481,13 @@ export default function DetailPage({ guid, onNavigate, initialDialog }: Props) {
         if (cancelled) return;
         setInitial(first);
         setDetail(root);
-        // 演职人员缓存随详情一起就位，避免每次进入先闪一下“暂无演职人员”
+        // 播放记录以服务端 play/list 台账为准（唯一真源）。
+        // 拿到后：按钮显示「继续播放」并从记录里的那一集续播。
+        setProgress(null);
+        api.playProgress(root.guid)
+          .then((value) => { if (!cancelled) setProgress(value); })
+          .catch(() => { if (!cancelled) setProgress(null); });
+        // 演职人员缓存随详情一起就位，避免每次进入先闪一下"暂无演职人员"
         setTmdbCredits(creditsCache.get(root.guid) ?? null);
         setPeople(peopleCache.get(root.guid) ?? []);
         setLoading(false);
@@ -704,9 +712,10 @@ export default function DetailPage({ guid, onNavigate, initialDialog }: Props) {
 
   function playMain() {
     if (!detail) return;
-    // 直接把剧集/电影条目交给服务器解析：play/info 对 TV 会返回上次观看的续播集，
-    // 对季/集条目返回该集，对电影返回电影本身。
-    runPlay(detail.guid);
+    // 有续播记录 → 直接播台账里"上次看的那一集"（后端会从该集的进度继续）；
+    // 没有 → 播当前条目本身。
+    const target = progress?.hasProgress && progress.guid ? progress.guid : detail.guid;
+    runPlay(target);
   }
 
   async function toggleFavorite() {
@@ -769,9 +778,11 @@ export default function DetailPage({ guid, onNavigate, initialDialog }: Props) {
   const score = ratingOf(detail.vote_average);
   const year = yearOf(detail);
   const mainProgress = initial ? progressOf(initial) : 0;
-  // 剧集详情展示的是 TV 条目本身（无进度），用当前季剧集的观看进度判断是否续播
-  const canContinue =
-    detail.type === "TV"
+  // 服务端台账有记录且未看完 → 显示「继续播放」；否则「播放」。
+  // 台账未加载完时先按本地数据兜底，避免按钮文案闪一下。
+  const canContinue = progress
+    ? progress.hasProgress
+    : detail.type === "TV"
       ? mainProgress > 0 || episodes.some((ep) => progressOf(ep) > 0)
       : mainProgress > 0;
   const hasSpecs =

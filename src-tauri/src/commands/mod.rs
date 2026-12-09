@@ -282,10 +282,83 @@ fn image_list(value: &serde_json::Value) -> Vec<String> {
     }
 }
 
+/// 某条目的播放记录（服务端 play/list 台账）。
+///
+/// 详情页的「继续播放 / 播放」按钮必须以服务端台账为准：
+/// 台账里没有这一条 = 没看过 = 显示「播放」；
+/// 有且进度未到片尾 = 显示「继续播放」，并从记录里的那一集、那个进度续播。
+#[tauri::command]
+pub async fn play_progress(
+    guid: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let client = state.client();
+    let play: serde_json::Value = client
+        .get_json(&base, "/v/api/v1/play/list", &token)
+        .await?
+        .data
+        .unwrap_or_else(|| serde_json::json!([]));
+    let plays = play.as_array().cloned().unwrap_or_default();
+
+    // 台账里的每条记录：guid 是"上次看的那一集"，tv_title 是剧名。
+    // 详情页给的是剧（TV）或电影（Movie）条目，所以按剧名 + 集号归属匹配。
+    let item = client
+        .get_json::<serde_json::Value>(&base, &format!("/v/api/v1/item/{}", guid), &token)
+        .await
+        .ok()
+        .and_then(|r| r.data);
+    let title = item
+        .as_ref()
+        .and_then(|i| non_empty_str(&i["title"]))
+        .unwrap_or_default();
+
+    // 优先匹配同名的电影条目（guid 精确匹配）
+    if let Some(hit) = plays
+        .iter()
+        .find(|p| p["guid"].as_str().unwrap_or_default() == guid)
+    {
+        return Ok(progress_entry(hit));
+    }
+    // 剧集：按剧名匹配，取进度最大（最近）的一条
+    if !title.is_empty() {
+        let mut candidates: Vec<&serde_json::Value> = plays
+            .iter()
+            .filter(|p| {
+                let tv_title = non_empty_str(&p["tv_title"]).unwrap_or_default();
+                let p_title = non_empty_str(&p["title"]).unwrap_or_default();
+                tv_title == title || p_title == title
+            })
+            .collect();
+        candidates.sort_by_key(|p| p["ts"].as_u64().unwrap_or(0));
+        if let Some(hit) = candidates.last() {
+            return Ok(progress_entry(hit));
+        }
+    }
+    Ok(serde_json::json!({ "hasProgress": false }))
+}
+
+/// play/list 的一条记录 → 统一的前端结构。
+fn progress_entry(p: &serde_json::Value) -> serde_json::Value {
+    let ts = p["ts"].as_u64().unwrap_or(0);
+    let duration = p["duration"].as_u64().unwrap_or(0);
+    // 进度接近片尾视为已看完 → 显示「播放」而不是「继续播放」
+    let has_progress = ts > 0 && duration > 0 && ts + 30 < duration;
+    serde_json::json!({
+        "hasProgress": has_progress,
+        "guid": p["guid"].as_str().unwrap_or_default(),
+        "ts": ts,
+        "duration": duration,
+        "title": p["title"].as_str().unwrap_or_default(),
+        "tvTitle": p["tv_title"].as_str().unwrap_or_default(),
+        "seasonNumber": p["season_number"].as_u64().unwrap_or(0),
+        "episodeNumber": p["episode_number"].as_u64().unwrap_or(0),
+    })
+}
+
 /// 首页数据：继续观看（play/list）+ 最近添加（item/list）+ Hero 信息。
 #[tauri::command]
-pub async fn home_data(state: State<'_, Arc<AppState>>) -> Result<serde_json::Value, String> {
-    let state = state.inner().clone();
+pub async fn home_data(state: State<'_, Arc<AppState>>) -> Result<serde_json::Value, String> {    let state = state.inner().clone();
     let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
     let client = state.client();
 
@@ -591,19 +664,44 @@ pub async fn seek(seconds: f64, state: State<'_, Arc<AppState>>) -> Result<(), S
 }
 
 /// 进度回传：前端收到 mpv-progress 事件后调用，由 Rust 写回飞牛服务器。
+/// 注意：服务端 play/record 要求 8 个字段齐全，缺一个就返回 Invalid Params，
+/// 因此这里先取 play/info 补齐流信息，再回传（与 crate::progress 同一套字段口径）。
 #[tauri::command]
 pub async fn report_progress(
     status: PlayStatus,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
+    let client = state.client();
+    let info: crate::fapi::ApiResponse<serde_json::Value> = client
+        .post_json(
+            &base,
+            "/v/api/v1/play/info",
+            &token,
+            &serde_json::json!({ "item_guid": status.item_guid }),
+        )
+        .await?;
+    if !info.success {
+        return Err(info.message);
+    }
+    let Some(info) = info.data else {
+        return Err("播放信息为空".to_string());
+    };
+    let play_link = url::Url::parse(&base)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_default();
     let body = serde_json::json!({
         "item_guid": status.item_guid,
+        "media_guid": info["media_guid"],
+        "video_guid": info["video_guid"],
+        "audio_guid": info["audio_guid"],
+        "subtitle_guid": info["subtitle_guid"],
+        "play_link": play_link,
         "ts": status.ts,
         "duration": status.duration,
     });
-    let resp: crate::fapi::ApiResponse<serde_json::Value> = state
-        .fapi
+    let resp: crate::fapi::ApiResponse<serde_json::Value> = client
         .post_json(&base, "/v/api/v1/play/record", &token, &body)
         .await?;
     if !resp.success {
@@ -838,6 +936,12 @@ pub async fn play_movie(
         resource_dir,
         urls.get(start_index).cloned().unwrap_or_default()
     );
+
+    // 起播前初始化进度跟踪：后端已知起始集 guid，
+    // 不依赖 mpv 的 path 事件（万一 path 观察缺失，进度就永远无法回传）。
+    if let Some(start_guid) = guids.get(start_index) {
+        crate::progress::begin(&app, start_guid);
+    }
 
     state
         .mpv

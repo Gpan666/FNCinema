@@ -126,6 +126,8 @@ impl MpvManager {
             "--border=no".to_string(),
             "--network-timeout=180".to_string(),
             "--volume=100".to_string(),
+            // 保留 MPV 的诊断输出到 stderr 日志文件（便于排查不出流等问题）
+            "--msg-level=all=info,cplayer=info".to_string(),
             format!("--http-header-fields={}", headers),
         ];
         if let Some(title) = initial_title {
@@ -142,9 +144,9 @@ impl MpvManager {
             "--script-opts-append=thumbfast-mpv_path={}",
             mpv_path_lua
         ));
-        if start_index > 0 {
-            args.push(format!("--playlist-start={}", start_index));
-        }
+        // mpv 的 --playlist-start 是 0-based（实测：传 1 播的是播放列表第 2 项），
+        // 与 start_index（数组下标）同口径，无需 +1。
+        args.push(format!("--playlist-start={}", start_index));
         for sub in &sub_files {
             args.push(format!("--sub-file={}", sub));
         }
@@ -153,14 +155,22 @@ impl MpvManager {
         }
         args.push(playlist_path.clone());
 
-        // 自己接管 stdio，避免管道写满导致 MPV 阻塞
+        // 自己接管 stdio，避免管道写满导致 MPV 阻塞。
+        // stderr 落盘到临时文件：既避免管道写满，又保留排障信息
+        // （MPV 启动失败/解码异常只有 stderr 里有）。
+        let log_path = std::env::temp_dir().join(format!("fntv-mpv-{}.log", uuid::Uuid::new_v4()));
+        let log_file = std::fs::File::create(&log_path).ok();
         let mut command = Command::new(&mpv_path);
         command
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(match log_file {
+                Some(f) => Stdio::from(f),
+                None => Stdio::null(),
+            });
         tracing::info!("启动 MPV: {:?} {:?}", mpv_path, args);
+        tracing::info!("MPV 日志: {}", log_path.display());
         let child = command
             .spawn()
             .map_err(|e| format!("启动 MPV 失败: {}", e))?;
@@ -457,6 +467,90 @@ fn final_status(
     })
 }
 
+/// 轮询请求的 request_id 起点（与业务命令的 request_id 区分）。
+const POLL_REQUEST_ID_BASE: u64 = 1_000_000;
+
+/// 轮询时属性名与 request_id 的对应。
+/// 轮询按 ["time-pos", "duration", "path"] 顺序发送，request_id 依次 +1，
+/// 因此偏移 1 → time-pos、2 → duration、0（第三轮）→ path。
+fn poll_property_name(id: u64) -> &'static str {
+    match (id - POLL_REQUEST_ID_BASE) % 3 {
+        1 => "time-pos",
+        2 => "duration",
+        _ => "path",
+    }
+}
+
+/// 处理一个属性值（property-change 事件与轮询响应共用）。
+#[allow(clippy::too_many_arguments)]
+fn apply_property(
+    app: &AppHandle,
+    properties: &mut HashMap<String, f64>,
+    current_path: &mut String,
+    current_index: &mut usize,
+    last_report: &mut std::time::Instant,
+    prop: &str,
+    value: serde_json::Value,
+    item_guids: &[String],
+    last_status: &StatusMap,
+    handler: &Option<ProgressHandler>,
+) {
+    match prop {
+        "playlist-pos" => {
+            if let Some(v) = value.as_f64() {
+                *current_index = v as usize;
+            }
+        }
+        "path" => {
+            if let Some(url) = value.as_str() {
+                if url != current_path {
+                    *current_path = url.to_string();
+                    crate::progress::set_item_from_url(app, current_path);
+                }
+            }
+        }
+        "time-pos" | "duration" => {
+            let Some(v) = value.as_f64() else { return };
+            // NaN（未开始播放时 mpv 返回 NaN）会污染快照，必须过滤
+            if !v.is_finite() {
+                return;
+            }
+            properties.insert(prop.to_string(), v);
+            let ts = properties.get("time-pos").copied().unwrap_or(0.0);
+            let duration = properties.get("duration").copied().unwrap_or(0.0);
+            if duration <= 0.0 {
+                return;
+            }
+            // 服务端「继续观看」回传：首帧即记一次，之后按节流回传，
+            // 切集由 path 变化触发结算（见 crate::progress）。
+            crate::progress::tick(app, current_path, ts, duration, false);
+            let Some(guid) = item_guids.get(*current_index).filter(|g| !g.is_empty()) else {
+                return;
+            };
+            let throttled = std::time::Instant::now()
+                .duration_since(*last_report)
+                .as_millis()
+                < PROGRESS_THROTTLE_MS as u128;
+            let status = PlayStatus {
+                item_guid: guid.clone(),
+                ts: ts.floor() as u64,
+                duration: duration.floor() as u64,
+                percentage: ((ts / duration) * 100.0).floor() as u32,
+            };
+            *last_status.lock().unwrap() = Some(status.clone());
+            if throttled {
+                return;
+            }
+            let _ = app.emit("mpv-progress", status.clone());
+            if let Some(handler) = handler.as_ref() {
+                handler(status);
+            }
+            *last_report = std::time::Instant::now();
+        }
+        _ => {}
+    }
+}
+
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 async fn ipc_loop(
@@ -497,8 +591,17 @@ async fn ipc_loop(
     let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     *cmd_slot.lock().unwrap() = Some(cmd_tx);
 
-    for prop in ["time-pos", "duration", "playlist-pos", "path", "media-title"] {
-        let cmd = serde_json::json!({ "command": ["observe_property", 1, prop] });
+    // 关键坑：observe_property 的 id 会被覆盖 —— 同一个 id 重复订阅时，
+    // 前一个观察立即失效（mpv 手册：If an id is already in use, it will be overwritten）。
+    // 之前所有属性都用 id=1，结果只有最后一个 media-title 生效，
+    // time-pos / duration / path 全部收不到事件 → 进度快照恒为 null → 从不回传。
+    // 因此每个属性必须用独立 id。
+    for (idx, prop) in ["time-pos", "duration", "playlist-pos", "path", "media-title"]
+        .iter()
+        .enumerate()
+    {
+        let id = idx as i64 + 1;
+        let cmd = serde_json::json!({ "command": ["observe_property", id, prop] });
         writer
             .write_all(format!("{}\n", cmd).as_bytes())
             .await
@@ -507,11 +610,42 @@ async fn ipc_loop(
 
     let mut properties: HashMap<String, f64> = HashMap::new();
     let mut current_index: usize = start_index;
+    /// 当前播放的代理直链 URL（切集判定依据）
+    let mut current_path = String::new();
     let mut last_report =
         std::time::Instant::now() - std::time::Duration::from_millis(PROGRESS_THROTTLE_MS);
-    let mut line = String::new();
-    let mut reader = BufReader::new(reader);
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(500));
+    // 主动轮询间隔：即使 property 观察事件失效，也能拿到播放位置。
+    let mut last_poll = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    // 轮询用的 request_id 计数器（与观察 id 分开，避免与观察响应混淆）
+    let mut poll_id: u64 = POLL_REQUEST_ID_BASE;
+
+    // 关键坑：不能在 select! 里直接 await reader.read_line()。
+    // select! 会随机选就绪分支，一旦 ticker 分支先赢，read_line 被取消，
+    // 已经从管道读到的半行数据会丢失 → JSON 解析失败被静默丢弃 →
+    // 表现为"MPV 在播但 time-pos 永远收不到"。
+    // 解决：把读取放到独立 task，用 channel 传完整行，读取永不被打断。
+    let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        let mut buf = BufReader::new(reader);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match buf.read_line(&mut line).await {
+                Ok(0) => break, // 管道关闭
+                Ok(_) => {
+                    let trimmed = line.trim().to_string();
+                    if !trimmed.is_empty() && line_tx.send(trimmed).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!("读取 MPV IPC 失败: {}", e);
+                    break;
+                }
+            }
+        }
+    });
 
     loop {
         tokio::select! {
@@ -520,53 +654,47 @@ async fn ipc_loop(
                     tracing::warn!("写 IPC 命令失败: {}", e);
                 }
             }
-            _ = ticker.tick() => {
-                // 检测 MPV 进程是否已退出
-                let exited = {
-                    let mut guard = child_slot.lock().unwrap();
-                    match guard.as_mut() {
-                        Some(child) => matches!(child.try_wait(), Ok(Some(_))),
-                        None => true,
-                    }
-                };
-                if exited {
-                    tracing::info!("MPV 进程已退出");
-                    // 对齐原版 EXIT 事件：退出时强制回传最后一次进度。
-                    // 播放不足 15 秒时 last_status 可能为空，此时取已观察到的
-                    // 最新 time-pos/duration 现算一条，避免"看了几秒关掉就没记录"。
-                    if let Some(status) = final_status(&properties, &item_guids, current_index, &last_status) {
-                        let _ = app.emit("mpv-progress", status.clone());
-                        if let Some(handler) = handler.as_ref() {
-                            handler(status);
-                        }
-                    }
-                    let _ = app.emit("mpv-exited", 0i32);
-                    break;
-                }
-            }
-            n = reader.read_line(&mut line) => {
-                let n = n.map_err(|e| format!("读取 IPC 失败: {}", e))?;
-                if n == 0 { break; }
-                let msg: serde_json::Value = match serde_json::from_str(line.trim()) {
+            Some(raw) = line_rx.recv() => {
+                let msg: serde_json::Value = match serde_json::from_str(&raw) {
                     Ok(v) => v,
-                    Err(_) => { line.clear(); continue; }
+                    Err(e) => {
+                        tracing::debug!("解析 MPV IPC 消息失败: {} ({})", e, &raw[..raw.len().min(120)]);
+                        continue;
+                    }
                 };
-
-                // 带 request_id 的响应：分发表路由回对应 oneshot
+                // 带 request_id 的响应：分发表路由回对应 oneshot。
+                // 轮询用的 request_id（>= POLL_REQUEST_ID_BASE）在这里就地处理，
+                // 因为轮询是"拿值即用"，不需要等待方。
                 if let Some(id) = msg.get("request_id").and_then(|v| v.as_u64()) {
+                    if id >= POLL_REQUEST_ID_BASE {
+                        if let Some(data) = msg.get("data") {
+                            apply_property(
+                                &app,
+                                &mut properties,
+                                &mut current_path,
+                                &mut current_index,
+                                &mut last_report,
+                                poll_property_name(id),
+                                data.clone(),
+                                &item_guids,
+                                &last_status,
+                                &handler,
+                            );
+                        }
+                        continue;
+                    }
                     if let Some(tx) = pending.lock().unwrap().remove(&id) {
                         let _ = tx.send(msg);
                     }
-                    line.clear();
                     continue;
                 }
 
                 let event = msg.get("event").and_then(|e| e.as_str()).unwrap_or("");
                 if event != "property-change" {
-                    line.clear();
                     continue;
                 }
                 let prop = msg.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                tracing::debug!("MPV 属性变化: {} = {:?}", prop, msg.get("value"));
                 // media-title 才是当前播放项的真实影片名（来自播放列表 EXTINF）。
                 // 窗口标题以它为唯一来源，避免 playlist-pos 初始值与实际播放项不同步。
                 if prop == "media-title" {
@@ -581,57 +709,75 @@ async fn ipc_loop(
                             tracing::warn!("设置 MPV 窗口标题失败: {}", e);
                         }
                     }
-                    line.clear();
                     continue;
                 }
-                let value = msg.get("value").and_then(|v| v.as_f64());
-                if let Some(v) = value {
-                    properties.insert(prop.to_string(), v);
+                // path 是当前播放的代理直链 URL：它是判断"切到了哪一集"的唯一可靠依据
+                // （播放列表下标 playlist-pos 在整季连播时会与实际播放项错位）。
+                if prop == "path" {
+                    if let Some(url) = msg.get("value").and_then(|v| v.as_str()) {
+                        if url != current_path {
+                            current_path = url.to_string();
+                            crate::progress::set_item_from_url(&app, &current_path);
+                        }
+                    }
+                    continue;
                 }
-
-                match prop {
-                    "playlist-pos" => current_index = value.unwrap_or(0.0) as usize,
-                    "time-pos" | "duration" => {
-                        // 每次 time-pos 都刷新快照（退出时要靠它回传最终进度），
-                        // 但回传仍按 15 秒节流，避免刷屏。
-                        let ts = properties.get("time-pos").copied().unwrap_or(0.0);
-                        let duration = properties.get("duration").copied().unwrap_or(0.0);
-                        if duration <= 0.0 {
-                            line.clear();
-                            continue;
+                if let Some(value) = msg.get("value") {
+                    apply_property(
+                        &app,
+                        &mut properties,
+                        &mut current_path,
+                        &mut current_index,
+                        &mut last_report,
+                        prop,
+                        value.clone(),
+                        &item_guids,
+                        &last_status,
+                        &handler,
+                    );
+                }
+            }
+            _ = ticker.tick() => {
+                // 主动轮询 time-pos / duration / path：
+                // property 观察在部分 mpv 构建上会漏事件（尤其 GUI 模式），
+                // 轮询保证进度与「继续观看」回传不依赖观察事件是否送达。
+                if last_poll.elapsed() >= std::time::Duration::from_millis(1000) {
+                    last_poll = std::time::Instant::now();
+                    for prop in ["time-pos", "duration", "path"] {
+                        poll_id += 1;
+                        let cmd = serde_json::json!({
+                            "command": ["get_property", prop],
+                            "request_id": poll_id
+                        });
+                        if let Err(e) = writer.write_all(format!("{}\n", cmd).as_bytes()).await {
+                            tracing::warn!("轮询 {} 失败: {}", prop, e);
                         }
-                        let guid = match item_guids.get(current_index) {
-                            Some(g) if !g.is_empty() => g.clone(),
-                            _ => { line.clear(); continue; }
-                        };
-                        let throttled = std::time::Instant::now()
-                            .duration_since(last_report)
-                            .as_millis()
-                            < PROGRESS_THROTTLE_MS as u128;
-                        if throttled && prop == "duration" {
-                            line.clear();
-                            continue;
-                        }
-                        let status = PlayStatus {
-                            item_guid: guid,
-                            ts: ts.floor() as u64,
-                            duration: duration.floor() as u64,
-                            percentage: ((ts / duration) * 100.0).floor() as u32,
-                        };
-                        *last_status.lock().unwrap() = Some(status.clone());
-                        if throttled {
-                            line.clear();
-                            continue;
-                        }
+                    }
+                }
+                // 检测 MPV 进程是否已退出
+                let exited = {
+                    let mut guard = child_slot.lock().unwrap();
+                    match guard.as_mut() {
+                        Some(child) => matches!(child.try_wait(), Ok(Some(_))),
+                        None => true,
+                    }
+                };
+                if exited {
+                    tracing::info!("MPV 进程已退出");
+                    // 退出结算：把最后一集的进度回传服务端，「继续观看」才有这一条。
+                    crate::progress::flush(&app);
+                    // 对齐原版 EXIT 事件：退出时强制回传最后一次进度。
+                    // 播放不足 15 秒时 last_status 可能为空，此时取已观察到的
+                    // 最新 time-pos/duration 现算一条，避免"看了几秒关掉就没记录"。
+                    if let Some(status) = final_status(&properties, &item_guids, current_index, &last_status) {
                         let _ = app.emit("mpv-progress", status.clone());
                         if let Some(handler) = handler.as_ref() {
                             handler(status);
                         }
-                        last_report = std::time::Instant::now();
                     }
-                    _ => {}
+                    let _ = app.emit("mpv-exited", 0i32);
+                    break;
                 }
-                line.clear();
             }
         }
     }

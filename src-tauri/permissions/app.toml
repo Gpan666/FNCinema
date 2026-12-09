@@ -13,6 +13,7 @@ commands.allow = [
     "report_progress",
     "list_items",
     "get_play_info",
+    "play_progress",
     "home_data",
     "fetch_image",
     "library_list",

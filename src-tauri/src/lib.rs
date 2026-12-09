@@ -7,6 +7,7 @@ mod commands;
 mod config;
 mod fapi;
 mod mpv;
+mod progress;
 mod proxy;
 mod state;
 mod tmdb;
@@ -65,56 +66,17 @@ pub fn run() {
                 std::thread::spawn(move || crate::mpv::prewarm(&resource_dir));
             }
 
-            // 播放进度回传 NAS（对齐原版 handlers/plugins/media.ts 的 PROGRESS 分支）
+            // 播放进度回传 NAS。
+            // 「继续观看」= 服务端 play/list 台账，必须走 play/record 且字段齐全
+            // （缺 media_guid/video_guid/... 服务端返回 Invalid Params，记录不落库）。
+            // 统一由 crate::progress 负责：首帧即记一次、播放中 15s 节流、
+            // 切集按 mpv path 结算、退出时结算。
+            // 这里不再注册旧的 progress_handler，避免与 progress 模块重复回传。
             {
                 let state = state_clone.clone();
-                let handler_state = state.clone();
-                state.mpv.set_progress_handler(Arc::new(move |status: crate::mpv::PlayStatus| {
-                    let state = handler_state.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let Some((base, token)) = state.session() else {
-                            return;
-                        };
-                        let client = state.client();
-                        let info: crate::fapi::ApiResponse<serde_json::Value> = match client
-                            .post_json(
-                                &base,
-                                "/v/api/v1/play/info",
-                                &token,
-                                &serde_json::json!({ "item_guid": status.item_guid }),
-                            )
-                            .await
-                        {
-                            Ok(resp) => resp,
-                            Err(e) => {
-                                tracing::warn!("回传进度时获取播放信息失败: {}", e);
-                                return;
-                            }
-                        };
-                        let Some(info) = info.data else { return };
-                        let play_link = url::Url::parse(&base)
-                            .ok()
-                            .and_then(|u| u.host_str().map(|h| h.to_string()))
-                            .unwrap_or_default();
-                        let body = serde_json::json!({
-                            "item_guid": status.item_guid,
-                            "media_guid": info["media_guid"],
-                            "video_guid": info["video_guid"],
-                            "audio_guid": info["audio_guid"],
-                            "subtitle_guid": info["subtitle_guid"],
-                            "play_link": play_link,
-                            "ts": status.ts,
-                            "duration": status.duration,
-                        });
-                        let _ = client
-                            .post_json::<_, serde_json::Value>(
-                                &base,
-                                "/v/api/v1/play/record",
-                                &token,
-                                &body,
-                            )
-                            .await;
-                    });
+                state.mpv.set_progress_handler(Arc::new(move |_status: crate::mpv::PlayStatus| {
+                    // 保留空实现位：前端进度条事件走 app.emit("mpv-progress")，
+                    // 服务端回传不再经由这里。
                 }));
             }
 
@@ -140,6 +102,7 @@ pub fn run() {
             commands::get_user_info,
             commands::list_items,
             commands::get_play_info,
+            commands::play_progress,
             commands::home_data,
             commands::fetch_image,
             commands::library_list,

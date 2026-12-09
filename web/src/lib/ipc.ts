@@ -488,6 +488,18 @@ export const api = {
     invoke<void>("media_batch_delete", { mediaGuids, deleteFile }),
   getPlayInfo: (itemGuid: string) =>
     invoke<Record<string, unknown>>("get_play_info", { itemGuid }),
+  /** 服务端播放记录（play/list 台账）：决定「继续播放 / 播放」 */
+  playProgress: (guid: string) =>
+    invoke<{
+      hasProgress: boolean;
+      guid: string;
+      ts: number;
+      duration: number;
+      title: string;
+      tvTitle: string;
+      seasonNumber: number;
+      episodeNumber: number;
+    }>("play_progress", { guid }),
 
   // 首页
   homeData: () => invoke<HomeData>("home_data"),
