@@ -459,7 +459,15 @@ local function spawn(time)
         path = open_filename
     end
 
-    remove_thumbnail_files()
+    -- 不在每次拉起子进程时删除上一张缩略图：子进程因空闲退出后再次悬停时，
+    -- 先显示上一张（同一文件内）已有画面，避免预览框空白等待新帧。
+    -- 真正的文件切换会在 file_load() 里清理，防止显示上一集的画面。
+    -- 但旧的 IPC 管道必须关闭，避免往已退出的子进程写命令。
+    if file then
+        file:close()
+        file = nil
+        file_bytes = 0
+    end
 
     local vid = properties["vid"]
     has_vid = vid or 0
@@ -897,6 +905,8 @@ end
 
 local function file_load()
     clear()
+    -- 切到新文件时才清理旧缩略图，避免显示上一集的画面
+    remove_thumbnail_files()
     spawned = false
     real_w, real_h = nil, nil
     last_real_w, last_real_h = nil, nil

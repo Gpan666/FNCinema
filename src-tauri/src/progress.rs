@@ -96,7 +96,9 @@ pub fn begin(app: &AppHandle, item_guid: &str) {
             item_guid: item_guid.to_string(),
             ts: 0.0,
             duration: 0.0,
-            last_report_ms: 0,
+            // 从当前时刻开始计节流：起播瞬间 mpv 可能先给出 0 秒
+            // （续播 seek 落地前），不能被当成一次“到期回传”写回 0。
+            last_report_ms: now_ms(),
             reported: false,
         };
     }
@@ -173,7 +175,7 @@ pub fn set_item_from_url(app: &AppHandle, url: &str) {
         t.ts = 0.0;
         t.duration = 0.0;
         t.reported = false;
-        t.last_report_ms = 0;
+        t.last_report_ms = now_ms();
         prev
     };
     let (old_guid, old_ts, old_duration) = previous;
@@ -199,19 +201,24 @@ pub fn tick(app: &AppHandle, path: &str, ts: f64, duration: f64, force: bool) {
 
     let (guid, ts, duration, should_report) = {
         let Ok(mut t) = tracker().lock() else { return };
-        if ts.is_finite() && ts > 0.0 {
-            t.ts = t.ts.max(ts);
+        // 必须跟随最新的播放位置：用户拖回开头/回退后退出播放器，
+        // 服务端要记录新的位置而不是历史最大值。
+        // （以前这里用 max，导致回看后仍然从旧进度续播。）
+        if ts.is_finite() && ts >= 0.0 {
+            t.ts = ts;
         }
         if duration.is_finite() && duration > 0.0 {
             t.duration = t.duration.max(duration);
         }
         let now = now_ms();
         let elapsed = now.saturating_sub(t.last_report_ms);
-        // 首帧即记一次：否则看不满一个节流周期就退出，整条记录会丢
-        let first = !t.reported && t.ts > 0.0 && t.duration > 0.0;
+        // 首帧即记一次：否则看不满一个节流周期就退出，整条记录会丢。
+        // 但要求至少 1 秒：续播时 mpv 会先停在 0 秒再 seek，立即回传会把
+        // 服务端进度覆盖成 0（真正的 0 进度由 force 的退出结算负责）。
+        let first = !t.reported && t.ts >= 1.0 && t.duration > 0.0;
         let due = elapsed >= REPORT_INTERVAL_MS;
         let should = (first || due || (force && FORCE_REPORT))
-            && t.ts > 0.0
+            && t.ts >= 0.0
             && t.duration > 0.0
             && !t.item_guid.is_empty();
         if should {
@@ -231,15 +238,16 @@ pub fn flush(app: &AppHandle) {
         let Ok(t) = tracker().lock() else { return };
         (t.item_guid.clone(), t.ts, t.duration)
     };
-    if guid.is_empty() || ts <= 0.0 || duration <= 0.0 {
+    // ts 允许为 0：用户拖回开头后退出，应把服务端进度重置为 0
+    if guid.is_empty() || duration <= 0.0 {
         return;
     }
-    report(app, &guid, ts, duration);
+    report(app, &guid, ts.max(0.0), duration);
 }
 
 /// 回传一次播放进度到服务端（失败只记日志，绝不阻塞播放）。
 pub fn report(app: &AppHandle, item_guid: &str, ts: f64, duration: f64) {
-    if item_guid.is_empty() || ts <= 0.0 || duration <= 0.0 {
+    if item_guid.is_empty() || ts < 0.0 || duration <= 0.0 {
         return;
     }
     let app = app.clone();

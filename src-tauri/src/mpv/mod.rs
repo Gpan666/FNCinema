@@ -158,7 +158,13 @@ impl MpvManager {
             args.push(format!("--sub-file={}", sub));
         }
         if start_seconds > 0 {
-            args.push(format!("--start={}", start_seconds));
+            // 续播位置不能再用 --start：它是逐文件生效的选项，切到下一集时
+            // 会再次套用上一集的起播位置（表现为下一集进度条停在上集位置），
+            // 且运行时无法清零。改由 fntv_resume.lua 在首个文件加载后 seek 一次。
+            args.push(format!(
+                "--script-opts-append=fntv_resume-resume-seconds={}",
+                start_seconds
+            ));
         }
         args.push(playlist_path.clone());
 
@@ -411,8 +417,12 @@ const MANAGED_CONFIG_FILES: &[&str] = &[
     "scripts/thumbfast.lua",
     // 自定义脚本：无边框窗口的最大化（保留任务栏）
     "scripts/fntv_winmax.lua",
+    // 自定义脚本：起播续播定位（避免 --start 影响后续切集）
+    "scripts/fntv_resume.lua",
     // 改过最大化按钮行为，必须随版本覆盖，否则升级无效
     "scripts/uosc/elements/TopBar.lua",
+    // 暂停时中央显示大播放按钮（改过图标与样式）
+    "scripts/uosc/elements/PauseIndicator.lua",
 ];
 
 /// 旧版本把 thumbfast 放成 scripts/thumbfast/thumbfast.lua，升级后该目录
