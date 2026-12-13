@@ -55,6 +55,8 @@ commands.allow = [
     "test_tmdb",
     "tmdb_artwork",
     "tmdb_credits",
+    "get_danmaku_settings",
+    "save_danmaku_settings",
     "item_edit_detail",
     "item_save_edit",
     "item_refresh",

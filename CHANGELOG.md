@@ -1,5 +1,13 @@
 # FNCinema 更新日志
 
+## v1.3.1
+
+发布日期：2026-12-13
+
+### 修复
+
+- **设置 → 弹幕 报错 `Command get_danmaku_settings not allowed by ACL`**：新增的弹幕设置命令未加入应用命令白名单，已补齐 `get_danmaku_settings` / `save_danmaku_settings`，设置页可正常读取与保存。
+
 ## v1.3.0
 
 发布日期：2026-12-13
