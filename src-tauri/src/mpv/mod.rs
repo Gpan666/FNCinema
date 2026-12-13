@@ -93,6 +93,7 @@ impl MpvManager {
         danmaku_api_server: Option<String>,
         danmaku_platform: Option<String>,
         danmaku_match_file: Option<String>,
+        danmaku_style_opts: Vec<String>,
     ) -> Result<(), String> {
         if urls.is_empty() || urls.len() != item_guids.len() {
             return Err("播放列表为空或 URL 与 GUID 数量不匹配".to_string());
@@ -163,6 +164,10 @@ impl MpvManager {
                 "--script-opts-append=fntv_danmaku-match_file={}",
                 file
             ));
+        }
+        // 全局弹幕样式（字号、透明度、描边、阴影、速度、显示范围、加粗）
+        for opt in &danmaku_style_opts {
+            args.push(format!("--script-opts-append=uosc_danmaku-{}", opt));
         }
         // thumbfast 会 spawn 一个 --no-config 的子 mpv 去 seek 出缩略图，
         // 它默认从 PATH 找 mpv（本机没有），必须把内置 mpv 绝对路径注入。

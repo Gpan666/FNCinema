@@ -29,6 +29,20 @@ pub struct Config {
     pub danmaku_api_server: Option<String>,
     /// 弹幕源平台优先级（danmu_api 的 @平台 语法），如 qiyi / tencent / youku / bilibili
     pub danmaku_platform: Option<String>,
+    /// 全局弹幕样式：字号
+    pub danmaku_font_size: Option<u32>,
+    /// 全局弹幕样式：透明度（0.1-1）
+    pub danmaku_opacity: Option<f64>,
+    /// 全局弹幕样式：描边（0-4）
+    pub danmaku_outline: Option<f64>,
+    /// 全局弹幕样式：阴影（0-4）
+    pub danmaku_shadow: Option<f64>,
+    /// 全局弹幕样式：滚动时长（秒）
+    pub danmaku_scroll_time: Option<u32>,
+    /// 全局弹幕样式：显示范围（0.3-1）
+    pub danmaku_display_area: Option<f64>,
+    /// 全局弹幕样式：加粗
+    pub danmaku_bold: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

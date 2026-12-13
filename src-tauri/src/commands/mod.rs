@@ -625,6 +625,7 @@ pub async fn play(
             danmaku_api_server,
             danmaku_platform,
             None,
+            Vec::new(),
         )
         .await
 }
@@ -891,12 +892,35 @@ pub async fn play_movie(
         .position(|g| g == &item_guid)
         .unwrap_or(0);
 
-    let (account, danmaku_api_server, danmaku_platform) = {
+    let (account, danmaku_api_server, danmaku_platform, danmaku_style_opts) = {
         let cfg = state.config.read();
+        let mut style: Vec<String> = Vec::new();
+        if let Some(v) = cfg.danmaku_font_size {
+            style.push(format!("fontsize={}", v.clamp(12, 80)));
+        }
+        if let Some(v) = cfg.danmaku_opacity {
+            style.push(format!("opacity={:.2}", v.clamp(0.1, 1.0)));
+        }
+        if let Some(v) = cfg.danmaku_outline {
+            style.push(format!("outline={:.1}", v.clamp(0.0, 4.0)));
+        }
+        if let Some(v) = cfg.danmaku_shadow {
+            style.push(format!("shadow={:.1}", v.clamp(0.0, 4.0)));
+        }
+        if let Some(v) = cfg.danmaku_scroll_time {
+            style.push(format!("scrolltime={}", v.clamp(5, 30)));
+        }
+        if let Some(v) = cfg.danmaku_display_area {
+            style.push(format!("displayarea={:.2}", v.clamp(0.3, 1.0)));
+        }
+        if let Some(v) = cfg.danmaku_bold {
+            style.push(format!("bold={}", if v { "yes" } else { "no" }));
+        }
         (
             cfg.account.clone().unwrap_or_else(|| "fntv-tauri".to_string()),
             cfg.danmaku_api_server.clone(),
             cfg.danmaku_platform.clone(),
+            style,
         )
     };
     let session = state
@@ -967,6 +991,7 @@ pub async fn play_movie(
             danmaku_api_server,
             danmaku_platform,
             danmaku_match_file,
+            danmaku_style_opts,
         )
         .await
 }
@@ -1045,14 +1070,29 @@ pub fn get_danmaku_settings(state: State<'_, Arc<AppState>>) -> serde_json::Valu
     serde_json::json!({
         "apiServer": cfg.danmaku_api_server,
         "platform": cfg.danmaku_platform,
+        // 与 uosc_danmaku.conf / 插件默认值保持一致
+        "fontSize": cfg.danmaku_font_size.unwrap_or(25),
+        "opacity": cfg.danmaku_opacity.unwrap_or(0.6),
+        "outline": cfg.danmaku_outline.unwrap_or(1.0),
+        "shadow": cfg.danmaku_shadow.unwrap_or(0.0),
+        "scrollTime": cfg.danmaku_scroll_time.unwrap_or(15),
+        "displayArea": cfg.danmaku_display_area.unwrap_or(0.85),
+        "bold": cfg.danmaku_bold.unwrap_or(true),
     })
 }
 
-/// 保存弹幕设置。
+/// 保存弹幕设置（服务地址、平台与全局样式）。
 #[tauri::command]
 pub fn save_danmaku_settings(
     api_server: String,
     platform: Option<String>,
+    font_size: Option<u32>,
+    opacity: Option<f64>,
+    outline: Option<f64>,
+    shadow: Option<f64>,
+    scroll_time: Option<u32>,
+    display_area: Option<f64>,
+    bold: Option<bool>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let mut cfg = state.config.read();
@@ -1069,6 +1109,13 @@ pub fn save_danmaku_settings(
     } else {
         Some(platform.to_string())
     };
+    cfg.danmaku_font_size = font_size.map(|v| v.clamp(12, 80));
+    cfg.danmaku_opacity = opacity.map(|v| v.clamp(0.1, 1.0));
+    cfg.danmaku_outline = outline.map(|v| v.clamp(0.0, 4.0));
+    cfg.danmaku_shadow = shadow.map(|v| v.clamp(0.0, 4.0));
+    cfg.danmaku_scroll_time = scroll_time.map(|v| v.clamp(5, 30));
+    cfg.danmaku_display_area = display_area.map(|v| v.clamp(0.3, 1.0));
+    cfg.danmaku_bold = bold;
     state.config.write(&cfg)
 }
 

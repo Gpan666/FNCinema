@@ -331,6 +331,25 @@ export interface TmdbSettings {
 export interface DanmakuSettings {
   apiServer?: string | null;
   platform?: string | null;
+  fontSize: number;
+  opacity: number;
+  outline: number;
+  shadow: number;
+  scrollTime: number;
+  displayArea: number;
+  bold: boolean;
+}
+
+export interface DanmakuSettingsInput {
+  apiServer: string;
+  platform?: string;
+  fontSize: number;
+  opacity: number;
+  outline: number;
+  shadow: number;
+  scrollTime: number;
+  displayArea: number;
+  bold: boolean;
 }
 
 export interface TmdbQuery {
@@ -462,8 +481,8 @@ export const api = {
     invoke<unknown>("change_password", { password }),
   getTmdbSettings: () => invoke<TmdbSettings>("get_tmdb_settings"),
   getDanmakuSettings: () => invoke<DanmakuSettings>("get_danmaku_settings"),
-  saveDanmakuSettings: (apiServer: string, platform?: string) =>
-    invoke<void>("save_danmaku_settings", { apiServer, platform }),
+  saveDanmakuSettings: (input: DanmakuSettingsInput) =>
+    invoke<void>("save_danmaku_settings", { ...input }),
   saveTmdbSettings: (apiKey: string, proxy?: string) =>
     invoke<void>("save_tmdb_settings", { apiKey, proxy }),
   clearTmdbSettings: () => invoke<void>("clear_tmdb_settings"),

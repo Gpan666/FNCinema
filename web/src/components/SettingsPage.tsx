@@ -2858,9 +2858,103 @@ const DANMAKU_PLATFORMS = [
   { value: "migu", label: "芒果TV" },
 ];
 
+function StyleSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  onChange,
+  hint,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (value: number) => void;
+  hint?: string;
+}) {
+  return (
+    <div className="py-3">
+      <div className="flex items-center justify-between">
+        <span className="text-[14.5px] font-medium text-white/80">{label}</span>
+        <span className="text-[13.5px] tabular-nums text-white/45">{value}</span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="mt-2 w-full accent-sky-500"
+      />
+      {hint && <p className="mt-1 text-[13px] leading-5 text-white/35">{hint}</p>}
+    </div>
+  );
+}
+
+function DanmakuPreview({
+  fontSize,
+  opacity,
+  outline,
+  shadow,
+  scrollTime,
+  displayArea,
+  bold,
+}: {
+  fontSize: number;
+  opacity: number;
+  outline: number;
+  shadow: number;
+  scrollTime: number;
+  displayArea: number;
+  bold: boolean;
+}) {
+  const lanes = ["这个画面也太好看了吧", "前方高能预警", "2333333", "名场面来了"];
+  return (
+    <div className="relative h-[190px] overflow-hidden rounded-xl bg-[#1b1e24] ring-1 ring-inset ring-white/[0.06]">
+      <div className="absolute inset-0 bg-gradient-to-br from-slate-500/60 via-slate-700/50 to-slate-900/70" />
+      <div className="absolute inset-x-0 top-0" style={{ height: `${displayArea * 100}%` }}>
+        {lanes.map((text, index) => (
+          <span
+            key={text}
+            className="absolute left-full whitespace-nowrap text-white"
+            style={{
+              top: `${6 + index * 20}%`,
+              fontSize: `${Math.max(11, fontSize * 0.55)}px`,
+              fontWeight: bold ? 700 : 400,
+              opacity,
+              textShadow:
+                outline > 0
+                  ? `${outline}px 0 0 #000, -${outline}px 0 0 #000, 0 ${outline}px 0 #000, 0 -${outline}px 0 #000, ${shadow}px ${shadow}px ${shadow}px rgba(0,0,0,0.85)`
+                  : `${shadow}px ${shadow}px ${shadow}px rgba(0,0,0,0.85)`,
+              animation: `danmaku-move ${scrollTime}s linear infinite`,
+              animationDelay: `${-index * 3.2}s`,
+            }}
+          >
+            {text}
+          </span>
+        ))}
+      </div>
+      <div className="pointer-events-none absolute bottom-2 left-3 text-[11px] tracking-wide text-white/35">
+        预览
+      </div>
+    </div>
+  );
+}
+
 function DanmakuPanel({ notify }: { notify: (msg: string) => void }) {
   const [apiServer, setApiServer] = useState("");
   const [platform, setPlatform] = useState("");
+  const [fontSize, setFontSize] = useState(25);
+  const [opacity, setOpacity] = useState(0.6);
+  const [outline, setOutline] = useState(1);
+  const [shadow, setShadow] = useState(0);
+  const [scrollTime, setScrollTime] = useState(15);
+  const [displayArea, setDisplayArea] = useState(0.85);
+  const [bold, setBold] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -2871,6 +2965,13 @@ function DanmakuPanel({ notify }: { notify: (msg: string) => void }) {
       .then((value) => {
         setApiServer(value.apiServer ?? "");
         setPlatform(value.platform ?? "");
+        setFontSize(value.fontSize ?? 25);
+        setOpacity(value.opacity ?? 0.6);
+        setOutline(value.outline ?? 1);
+        setShadow(value.shadow ?? 0);
+        setScrollTime(value.scrollTime ?? 15);
+        setDisplayArea(value.displayArea ?? 0.85);
+        setBold(value.bold ?? true);
       })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
@@ -2880,7 +2981,17 @@ function DanmakuPanel({ notify }: { notify: (msg: string) => void }) {
     setSaving(true);
     setError("");
     try {
-      await api.saveDanmakuSettings(apiServer.trim(), platform);
+      await api.saveDanmakuSettings({
+        apiServer: apiServer.trim(),
+        platform,
+        fontSize,
+        opacity,
+        outline,
+        shadow,
+        scrollTime,
+        displayArea,
+        bold,
+      });
       notify("弹幕设置已保存，下次播放生效");
     } catch (e) {
       setError(String(e));
@@ -2891,8 +3002,9 @@ function DanmakuPanel({ notify }: { notify: (msg: string) => void }) {
 
   return (
     <div>
-      <PanelHeader title="弹幕" desc="播放时自动从弹幕聚合服务匹配并显示弹幕" />
-      <Card className="max-w-[640px]">
+      <PanelHeader title="弹幕" desc="弹幕服务、平台偏好与全局显示样式" />
+
+      <Card className="mb-5 max-w-[760px]">
         <div className="space-y-4 px-5 py-5">
           <label className="block">
             <span className="mb-1.5 block text-[14px] text-white/50">弹幕服务地址</span>
@@ -2924,25 +3036,86 @@ function DanmakuPanel({ notify }: { notify: (msg: string) => void }) {
               仅影响自动匹配；播放器内点「弹幕平台」按钮或按 Alt+D 可临时切换。
             </span>
           </label>
+        </div>
+      </Card>
 
-          {error && (
-            <div className="rounded-lg bg-red-500/10 px-3 py-2 text-[14.5px] text-red-300">{error}</div>
-          )}
+      <Card className="max-w-[760px]">
+        <div className="grid gap-6 px-5 py-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <span className="text-[15px] font-semibold text-white/85">全局弹幕样式</span>
+              <button
+                type="button"
+                onClick={() => setBold((value) => !value)}
+                className={`rounded-full px-3 py-1 text-[13px] font-medium transition ${
+                  bold ? "bg-sky-500/20 text-sky-200" : "bg-white/[0.06] text-white/50"
+                }`}
+              >
+                {bold ? "加粗：开" : "加粗：关"}
+              </button>
+            </div>
+            <p className="mb-2 text-[13px] leading-5 text-white/35">
+              应用到所有视频，保存后下次播放生效；播放器内仍可临时调整。
+            </p>
+            <StyleSlider label="字号" value={fontSize} min={12} max={60} step={1} onChange={setFontSize} />
+            <StyleSlider label="透明度" value={opacity} min={0.1} max={1} step={0.05} onChange={setOpacity} />
+            <StyleSlider label="描边" value={outline} min={0} max={4} step={0.5} onChange={setOutline} />
+            <StyleSlider label="阴影" value={shadow} min={0} max={4} step={1} onChange={setShadow} />
+            <StyleSlider
+              label="滚动时长"
+              value={scrollTime}
+              min={5}
+              max={30}
+              step={1}
+              onChange={setScrollTime}
+              hint="数值越大，弹幕滚动越慢"
+            />
+            <StyleSlider
+              label="显示范围"
+              value={displayArea}
+              min={0.3}
+              max={1}
+              step={0.05}
+              onChange={setDisplayArea}
+              hint="弹幕占画面的高度比例，避免遮挡字幕"
+            />
+          </div>
 
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              onClick={save}
-              disabled={loading || saving}
-              className="rounded-full bg-white px-5 py-2 text-[14px] font-semibold text-black transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {saving ? "保存中…" : "保存"}
-            </button>
+          <div className="lg:sticky lg:top-4 lg:self-start">
+            <DanmakuPreview
+              fontSize={fontSize}
+              opacity={opacity}
+              outline={outline}
+              shadow={shadow}
+              scrollTime={scrollTime}
+              displayArea={displayArea}
+              bold={bold}
+            />
+            <p className="mt-2 text-[12.5px] leading-5 text-white/30">
+              预览为近似效果，实际渲染与视频分辨率相关。
+            </p>
           </div>
         </div>
       </Card>
-      <p className="mt-3 max-w-[640px] text-[14px] leading-5 text-white/35">
-        播放时按「剧名 SxxExx」自动匹配；匹配不到可按 Ctrl+D 打开弹幕搜索手动选择来源，按 J 开关弹幕。
-      </p>
+
+      {error && (
+        <div className="mt-4 max-w-[760px] rounded-lg bg-red-500/10 px-3 py-2 text-[14.5px] text-red-300">
+          {error}
+        </div>
+      )}
+
+      <div className="mt-4 flex items-center gap-2">
+        <button
+          onClick={save}
+          disabled={loading || saving}
+          className="rounded-full bg-white px-5 py-2 text-[14px] font-semibold text-black transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {saving ? "保存中…" : "保存"}
+        </button>
+        <span className="text-[13px] text-white/35">
+          播放时按「剧名 SxxExx」自动匹配；匹配不到可按 Ctrl+D 手动选源，按 J 开关弹幕。
+        </span>
+      </div>
     </div>
   );
 }
