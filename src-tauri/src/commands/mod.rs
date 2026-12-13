@@ -586,11 +586,14 @@ pub async fn play(
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let (base, token) = state.session().ok_or_else(|| "尚未登录".to_string())?;
-    let account = state
-        .config
-        .read()
-        .account
-        .unwrap_or_else(|| "fntv-tauri".to_string());
+    let (account, danmaku_api_server, danmaku_platform) = {
+        let cfg = state.config.read();
+        (
+            cfg.account.clone().unwrap_or_else(|| "fntv-tauri".to_string()),
+            cfg.danmaku_api_server.clone(),
+            cfg.danmaku_platform.clone(),
+        )
+    };
 
     let session = state
         .proxy
@@ -619,6 +622,9 @@ pub async fn play(
             &resource_dir,
             Vec::new(),
             0,
+            danmaku_api_server,
+            danmaku_platform,
+            None,
         )
         .await
 }
@@ -819,6 +825,7 @@ pub async fn play_movie(
 
     let mut guids: Vec<String> = Vec::new();
     let mut titles: Vec<String> = Vec::new();
+    let mut episode_numbers: Vec<u64> = Vec::new();
     if kind == "Episode" && !parent_guid.is_empty() {
         let path = format!("/v/api/v1/episode/list/{}", parent_guid);
         if let Ok(list_resp) = client.get_json::<serde_json::Value>(&base, &path, &token).await {
@@ -832,6 +839,7 @@ pub async fn play_movie(
                     if let Some(guid) = item["guid"].as_str() {
                         guids.push(guid.to_string());
                         titles.push(item_play_title(&item));
+                        episode_numbers.push(item["episode_number"].as_u64().unwrap_or(0));
                     }
                 }
             }
@@ -859,16 +867,38 @@ pub async fn play_movie(
         guids.push(item_guid.clone());
         titles.push(item_play_title(info.get("item").unwrap_or(&info)));
     }
+
+    // 弹幕匹配标题：剧集标题只是「第 N 集 剧情摘要」，不能用于匹配，
+    // 必须换成「剧名 SxxExx」；电影等直接用标题。
+    let mut match_titles = titles.clone();
+    if kind == "Episode" && !parent_guid.is_empty() {
+        if let Some((show_title, season_number)) =
+            resolve_show_and_season(&client, &base, &token, parent_guid).await
+        {
+            match_titles = episode_numbers
+                .iter()
+                .enumerate()
+                .map(|(index, number)| {
+                    let episode = if *number == 0 { (index + 1) as u64 } else { *number };
+                    format!("{} S{:02}E{:02}", show_title, season_number, episode)
+                })
+                .collect();
+        }
+    }
+    let danmaku_match_file = write_danmaku_match_file(&match_titles);
     let start_index = guids
         .iter()
         .position(|g| g == &item_guid)
         .unwrap_or(0);
 
-    let account = state
-        .config
-        .read()
-        .account
-        .unwrap_or_else(|| "fntv-tauri".to_string());
+    let (account, danmaku_api_server, danmaku_platform) = {
+        let cfg = state.config.read();
+        (
+            cfg.account.clone().unwrap_or_else(|| "fntv-tauri".to_string()),
+            cfg.danmaku_api_server.clone(),
+            cfg.danmaku_platform.clone(),
+        )
+    };
     let session = state
         .proxy
         .register_session(&base, &token, &account, &guids, true, false)
@@ -934,6 +964,9 @@ pub async fn play_movie(
             &resource_dir,
             sub_files,
             start_seconds,
+            danmaku_api_server,
+            danmaku_platform,
+            danmaku_match_file,
         )
         .await
 }
@@ -953,6 +986,90 @@ fn item_play_title(item: &serde_json::Value) -> String {
         (None, false) => title,
         _ => String::new(),
     }
+}
+
+/// 解析剧集所属剧名与季号：集 -> 季 -> 剧集根条目。
+/// 单集标题是剧情摘要（如「黄玲宋莹分到房成为邻居」），弹幕匹配必须用剧名。
+async fn resolve_show_and_season(
+    client: &crate::fapi::FnClient,
+    base: &str,
+    token: &str,
+    season_guid: &str,
+) -> Option<(String, u64)> {
+    let season: crate::fapi::ApiResponse<serde_json::Value> = client
+        .get_json(base, &format!("/v/api/v1/item/{}", season_guid), token)
+        .await
+        .ok()?;
+    let season = season.data?;
+    let mut title = season["title"].as_str().unwrap_or("").trim().to_string();
+    let season_number = season["season_number"].as_u64().unwrap_or(1);
+
+    if let Some(series_guid) = season["parent_guid"].as_str().filter(|g| !g.is_empty()) {
+        if let Ok(series) = client
+            .get_json::<serde_json::Value>(
+                base,
+                &format!("/v/api/v1/item/{}", series_guid),
+                token,
+            )
+            .await
+        {
+            if let Some(data) = series.data {
+                if let Some(value) = data["title"].as_str().map(str::trim).filter(|v| !v.is_empty()) {
+                    title = value.to_string();
+                }
+            }
+        }
+    }
+
+    if title.is_empty() {
+        None
+    } else {
+        Some((title, season_number))
+    }
+}
+
+/// 把弹幕匹配标题写入临时 JSON，供 MPV 侧 fntv_danmaku.lua 按播放列表下标读取。
+fn write_danmaku_match_file(titles: &[String]) -> Option<String> {
+    let json = serde_json::to_string(titles).ok()?;
+    let path = std::env::temp_dir().join(format!("fntv-danmaku-{}.json", uuid::Uuid::new_v4()));
+    std::fs::write(&path, &json).ok()?;
+    let _ = std::fs::write(std::env::temp_dir().join("fntv-danmaku-latest.json"), json);
+    // script-opts 里的反斜杠会被当作转义，统一用正斜杠
+    Some(path.to_string_lossy().replace('\\', "/"))
+}
+
+/// 读取弹幕设置（服务地址 + 平台偏好）。
+#[tauri::command]
+pub fn get_danmaku_settings(state: State<'_, Arc<AppState>>) -> serde_json::Value {
+    let cfg = state.config.read();
+    serde_json::json!({
+        "apiServer": cfg.danmaku_api_server,
+        "platform": cfg.danmaku_platform,
+    })
+}
+
+/// 保存弹幕设置。
+#[tauri::command]
+pub fn save_danmaku_settings(
+    api_server: String,
+    platform: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let mut cfg = state.config.read();
+    let server = api_server.trim();
+    cfg.danmaku_api_server = if server.is_empty() {
+        None
+    } else {
+        Some(server.to_string())
+    };
+    let platform = platform.unwrap_or_default();
+    let platform = platform.trim();
+    cfg.danmaku_platform = if platform.is_empty() {
+        None
+    } else {
+        Some(platform.to_string())
+    };
+    state.config.write(&cfg)
 }
 
 /// 媒体库分类列表：/mediadb/list + /mediadb/sum，给每个分类补上条目数。

@@ -24,6 +24,11 @@ pub struct Config {
     pub tmdb_api_key: Option<String>,
     /// 访问 TMDB 时使用的代理，例如 http://192.168.5.219:7890
     pub tmdb_proxy: Option<String>,
+    /// 弹幕聚合服务地址（danmu_api，兼容弹弹play 协议）
+    /// 例如 http://<服务器IP>:9321/<TOKEN>
+    pub danmaku_api_server: Option<String>,
+    /// 弹幕源平台优先级（danmu_api 的 @平台 语法），如 qiyi / tencent / youku / bilibili
+    pub danmaku_platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

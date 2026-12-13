@@ -25,7 +25,8 @@ type Tab =
   | "users"
   | "server"
   | "tasks"
-  | "tmdb";
+  | "tmdb"
+  | "danmaku";
 
 const GROUPS: Array<{ title: string; items: Array<{ id: Tab; label: string }> }> = [
   {
@@ -33,6 +34,7 @@ const GROUPS: Array<{ title: string; items: Array<{ id: Tab; label: string }> }>
     items: [
       { id: "password", label: "修改密码" },
       { id: "playback", label: "播放偏好" },
+      { id: "danmaku", label: "弹幕" },
       { id: "appearance", label: "外观" },
     ],
   },
@@ -110,6 +112,7 @@ export default function SettingsPage({ tab, onNavigate }: Props) {
         {current === "server" && <ServerPanel notify={setToast} />}
         {current === "tasks" && <TasksPanel notify={setToast} />}
         {current === "tmdb" && <TmdbPanel notify={setToast} />}
+        {current === "danmaku" && <DanmakuPanel notify={setToast} />}
       </div>
 
       {toast && (
@@ -2839,6 +2842,106 @@ function TmdbPanel({ notify }: { notify: (msg: string) => void }) {
       <p className="mt-3 max-w-[640px] text-[14px] leading-5 text-white/35">
         未配置或 TMDB 请求失败时，客户端会自动回退到飞牛服务器提供的背景图与海报。
         首页轮播仅使用背景图/海报，不再使用播放预览截图。
+      </p>
+    </div>
+  );
+}
+
+/* ---------- 弹幕 ---------- */
+
+const DANMAKU_PLATFORMS = [
+  { value: "", label: "自动（服务端优选）" },
+  { value: "bilibili", label: "B站" },
+  { value: "tencent", label: "腾讯视频" },
+  { value: "qiyi", label: "爱奇艺" },
+  { value: "youku", label: "优酷" },
+  { value: "migu", label: "芒果TV" },
+];
+
+function DanmakuPanel({ notify }: { notify: (msg: string) => void }) {
+  const [apiServer, setApiServer] = useState("");
+  const [platform, setPlatform] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    api
+      .getDanmakuSettings()
+      .then((value) => {
+        setApiServer(value.apiServer ?? "");
+        setPlatform(value.platform ?? "");
+      })
+      .catch((e) => setError(String(e)))
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function save() {
+    setSaving(true);
+    setError("");
+    try {
+      await api.saveDanmakuSettings(apiServer.trim(), platform);
+      notify("弹幕设置已保存，下次播放生效");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div>
+      <PanelHeader title="弹幕" desc="播放时自动从弹幕聚合服务匹配并显示弹幕" />
+      <Card className="max-w-[640px]">
+        <div className="space-y-4 px-5 py-5">
+          <label className="block">
+            <span className="mb-1.5 block text-[14px] text-white/50">弹幕服务地址</span>
+            <input
+              value={apiServer}
+              onChange={(e) => setApiServer(e.target.value)}
+              placeholder="http://<服务器IP>:9321/<TOKEN>"
+              className="h-10 w-full rounded-lg bg-white/[0.05] px-3 text-[14px] text-white/85 outline-none ring-1 ring-inset ring-white/[0.06] transition placeholder:text-white/35 focus:ring-sky-400/50"
+            />
+            <span className="mt-1.5 block text-[14px] leading-5 text-white/40">
+              danmu_api 地址，末尾需带访问 TOKEN；留空则不自动加载弹幕。
+            </span>
+          </label>
+
+          <label className="block">
+            <span className="mb-1.5 block text-[14px] text-white/50">优先平台</span>
+            <select
+              value={platform}
+              onChange={(e) => setPlatform(e.target.value)}
+              className="h-10 w-full rounded-lg bg-white/[0.05] px-3 text-[14px] text-white/85 outline-none ring-1 ring-inset ring-white/[0.06] transition focus:ring-sky-400/50 [&>option]:bg-[#1b1d23]"
+            >
+              {DANMAKU_PLATFORMS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1.5 block text-[14px] leading-5 text-white/40">
+              仅影响自动匹配；播放器内点「弹幕平台」按钮或按 Alt+D 可临时切换。
+            </span>
+          </label>
+
+          {error && (
+            <div className="rounded-lg bg-red-500/10 px-3 py-2 text-[14.5px] text-red-300">{error}</div>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              onClick={save}
+              disabled={loading || saving}
+              className="rounded-full bg-white px-5 py-2 text-[14px] font-semibold text-black transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {saving ? "保存中…" : "保存"}
+            </button>
+          </div>
+        </div>
+      </Card>
+      <p className="mt-3 max-w-[640px] text-[14px] leading-5 text-white/35">
+        播放时按「剧名 SxxExx」自动匹配；匹配不到可按 Ctrl+D 打开弹幕搜索手动选择来源，按 J 开关弹幕。
       </p>
     </div>
   );

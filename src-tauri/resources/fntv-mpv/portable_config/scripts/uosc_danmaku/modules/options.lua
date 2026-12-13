@@ -3,7 +3,8 @@ local opt = require("mp.options")
 -- 选项
 options = {
     -- 指定弹幕服务器地址，自定义服务需兼容 dandanplay 的 api
-    api_server = "https://api.dandanplay.net",
+    -- 默认走社区维护的代理；本应用会在启动时用配置中的 danmu_api 地址覆盖
+    api_server = "https://danmaku-api.152468.xyz",
     -- 指定 b 站和爱腾优的弹幕获取的兜底服务器地址，主要用于获取非动画弹幕
     -- 可用： https://api.danmu.icu，https://dmku.hls.one
     fallback_server = "https://api.danmu.icu",

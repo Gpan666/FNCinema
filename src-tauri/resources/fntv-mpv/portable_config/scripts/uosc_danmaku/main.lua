@@ -931,6 +931,17 @@ mp.register_script_message("show_danmaku_keyboard", function()
     end
 end)
 
+-- 供 fntv_danmaku.lua 调用：传入已匹配好的 episodeId，直接拉取并加载弹幕。
+-- 本应用的播放标题是「第 N 集 剧名」，插件自带的标题解析无法识别，故由网桥脚本完成匹配。
+mp.register_script_message("fntv-load-danmaku", function(episode_id, anime_title, episode_title)
+    local id = tonumber(episode_id)
+    if not id then return end
+    ENABLED = true
+    if anime_title ~= nil and anime_title ~= "" then DANMAKU.anime = anime_title end
+    if episode_title ~= nil and episode_title ~= "" then DANMAKU.episode = episode_title end
+    set_episode_id(id, false)
+end)
+
 mp.register_script_message("check-update", check_for_update)
 mp.register_script_message("clear-source", clear_source)
 mp.register_script_message("immediately_save_danmaku", save_danmaku)

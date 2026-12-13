@@ -142,6 +142,8 @@ pub fn run() {
             commands::save_tmdb_settings,
             commands::clear_tmdb_settings,
             commands::test_tmdb,
+            commands::get_danmaku_settings,
+            commands::save_danmaku_settings,
             commands::tmdb_artwork,
             commands::tmdb_credits,
             commands::item_edit_detail,

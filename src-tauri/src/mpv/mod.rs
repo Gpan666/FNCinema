@@ -90,6 +90,9 @@ impl MpvManager {
         resource_dir: &str,
         sub_files: Vec<String>,
         start_seconds: u64,
+        danmaku_api_server: Option<String>,
+        danmaku_platform: Option<String>,
+        danmaku_match_file: Option<String>,
     ) -> Result<(), String> {
         if urls.is_empty() || urls.len() != item_guids.len() {
             return Err("播放列表为空或 URL 与 GUID 数量不匹配".to_string());
@@ -135,6 +138,31 @@ impl MpvManager {
         }
         if let Some(config_dir) = mpv.config_dir.as_ref() {
             args.push(format!("--config-dir={}", config_dir.to_string_lossy()));
+        }
+        // 弹幕服务地址同时注入网桥脚本与 uosc_danmaku 插件：
+        // 网桥负责按「第 N 集 剧名」匹配并加载，插件负责渲染与手动搜索菜单。
+        if let Some(server) = danmaku_api_server.as_deref().filter(|s| !s.is_empty()) {
+            args.push(format!(
+                "--script-opts-append=uosc_danmaku-api_server={}",
+                server
+            ));
+            args.push(format!(
+                "--script-opts-append=fntv_danmaku-api_server={}",
+                server
+            ));
+        }
+        if let Some(platform) = danmaku_platform.as_deref().filter(|s| !s.is_empty()) {
+            args.push(format!(
+                "--script-opts-append=fntv_danmaku-platform={}",
+                platform
+            ));
+        }
+        // 每集的弹幕匹配名（「剧名 SxxExx」），按播放列表下标读取
+        if let Some(file) = danmaku_match_file.as_deref().filter(|s| !s.is_empty()) {
+            args.push(format!(
+                "--script-opts-append=fntv_danmaku-match_file={}",
+                file
+            ));
         }
         // thumbfast 会 spawn 一个 --no-config 的子 mpv 去 seek 出缩略图，
         // 它默认从 PATH 找 mpv（本机没有），必须把内置 mpv 绝对路径注入。
@@ -423,6 +451,11 @@ const MANAGED_CONFIG_FILES: &[&str] = &[
     "scripts/uosc/elements/TopBar.lua",
     // 暂停时中央显示大播放按钮（改过图标与样式）
     "scripts/uosc/elements/PauseIndicator.lua",
+    // 弹幕：网桥脚本、插件加载入口与开关配置必须随版本覆盖，否则升级后仍走旧的自动匹配逻辑
+    "scripts/fntv_danmaku.lua",
+    "scripts/uosc_danmaku/main.lua",
+    "scripts/uosc_danmaku/modules/options.lua",
+    "script-opts/uosc_danmaku.conf",
 ];
 
 /// 旧版本把 thumbfast 放成 scripts/thumbfast/thumbfast.lua，升级后该目录
