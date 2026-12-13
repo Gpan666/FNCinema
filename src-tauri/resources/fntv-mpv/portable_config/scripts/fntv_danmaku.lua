@@ -336,23 +336,31 @@ local function choose_platform()
     end
     local items = {}
     for _, platform in ipairs(PLATFORMS) do
-        table.insert(items, { title = platform.title, value = platform.value })
+        table.insert(items, platform.title)
     end
 
-    input.select("选择弹幕平台", items, {
-        submit = function(id)
-            local value = tostring(id or "auto")
-            if value == "auto" then value = "" end
-            options.platform = value
-
-            local label = "自动"
-            for _, platform in ipairs(PLATFORMS) do
-                if platform.value == id then label = platform.title end
+    -- mpv 0.41+ 的 mp.input 接口是单表参数：{ prompt, items, submit }
+    local ok, err = pcall(input.select, {
+        prompt = "选择弹幕平台",
+        items = items,
+        submit = function(id, index)
+            local chosen = PLATFORMS[tonumber(index) or 1]
+            if not chosen then
+                for _, platform in ipairs(PLATFORMS) do
+                    if platform.title == id then chosen = platform end
+                end
             end
-            mp.osd_message("弹幕平台：" .. label, 3)
+            chosen = chosen or PLATFORMS[1]
+
+            options.platform = (chosen.value == "auto") and "" or chosen.value
+            mp.osd_message("弹幕平台：" .. chosen.title, 3)
             reload_current()
         end,
     })
+    if not ok then
+        msg.error("打开弹幕平台菜单失败: " .. tostring(err))
+        mp.osd_message("打开菜单失败，请查看日志", 3)
+    end
 end
 
 mp.register_script_message("fntv-danmaku-platform-menu", choose_platform)
