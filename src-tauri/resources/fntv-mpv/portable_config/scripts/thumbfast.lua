@@ -56,6 +56,11 @@ local options = {
     -- After the cursor rests on one position, refine the keyframe preview to the exact frame
     exact_seek = true,
 
+    -- Optional: use fnOS server-side /play/preview endpoint instead of local mpv thumbnail process.
+    -- Disabled by default because on many NAS devices server-side 4K frame extraction is slower
+    -- than local mpv seeking (~1-2s vs ~0.1-0.8s).
+    web_preview = false,
+
     -- Print seek lifecycle to mpv log ("all=v" / "thumbfast=debug") for troubleshooting
     debug = false
 }
@@ -162,16 +167,43 @@ local last_seek_time
 local pump_tick = 0
 local last_request_tick = -1000
 local last_requested_target = nil
-local last_requested_mode = nil  -- "keyframes" | "exact"
+local last_completed_target = nil
+local last_completed_mode = nil  -- "keyframes" | "exact"
+-- 同一时间只允许一个 seek 在途。慢速网络/4K 原盘流单次关键帧 seek 可能
+-- 需要数秒，如果在途时又不断重发，async seek 会反复取消上一次请求，
+-- 結果一帧都出不来。因此必须等在途帧回来后再追最新位置。
+local inflight_target = nil
+local inflight_mode = nil
+local inflight_start_tick = 0
+-- 实测关键帧 seek 延迟（tick 数的指数平滑），用来判断是否需要精确校正。
+local latency_ticks = nil
 local target_stable_tick = 0
 local last_exact_target = nil
+-- 预墨启动是否已经完成（修复 16:9 源尺寸未变化时 spawn_first 不触发）。
+local initialised = false
 -- clear() 之后丢弃上一轮悬停遗留的未读输出帧，避免再次悬停时先闪一下旧位置画面。
 local discard_stale = false
+-- 服务端实时预览（fnOS /v/api/v1/play/preview）状态：
+--   nil = 未确认，首次请求时尝试；true = 可用；false = 不可用，回退本地 mpv 子进程。
+local web_mode = options.web_preview and nil or false
+local web_inflight = false
+local web_seq = 0
+local web_last_bucket = nil
+local web_failures = 0
+local web_next_try_tick = 0
 -- 连续移动时的最小 seek 间隔：3 tick ≈ 75ms（约 13 帧/秒）。
-local SEEK_MIN_TICKS = 3
+local SEEK_MIN_TICKS = 2
 -- 悬停停住后多久追加一次精确 seek 校正（12 tick ≈ 300ms）。
--- 先出关键帧保证跟手，停住后再悄悄校正到准确时间。
-local EXACT_REFINE_TICKS = 12
+-- 只在关键帧帧已经显示、且源响应足够快时才做，慢源不冒险占用子进程。
+local EXACT_REFINE_TICKS = 20
+local EXACT_MAX_LATENCY_TICKS = 10  -- 仅本地快速源做精确校正；网络/原盘慢源只做关键帧预览
+-- 请求超过该时长仍无帧时兜底重发（12s）。
+local SEEK_STALL_TICKS = 480
+-- 缓存帧与当前悬停位置相差超过该秒数时不展示（避免把 0 秒黑场预热帧
+-- 当成任意位置的预览画出来）；真实目标帧到达后会直接绘制。
+local CACHE_DRAW_DISTANCE = 15
+-- 后台预取：播放位置离缓存帧超过该秒数时，空闲时自动刷新到当前位置附近。
+local PREFETCH_DISTANCE = 15
 
 local effective_w, effective_h = options.max_width, options.max_height
 local real_w, real_h
@@ -201,7 +233,7 @@ local last_has_vid = 0
 local has_vid = 0
 
 local file_timer
-local file_check_period = 1/60
+local file_check_period = 1/120
 
 local client_script = [=[
 #!/usr/bin/env bash
@@ -463,6 +495,7 @@ local function remove_thumbnail_files()
     os.remove(options.thumbnail)
     os.remove(options.thumbnail..".tmp")
     os.remove(options.thumbnail..".bgra")
+    os.remove(options.thumbnail..".web")
 end
 
 local activity_timer
@@ -506,7 +539,11 @@ local function spawn(time)
         -- 全程只做关键帧 seek（预览不需要逐帧精确）：
         -- 4K 网络源上精确 seek 单次要数秒，而关键帧已足够表达时间点画面。
         "--start="..time, "--hr-seek=no",
-        "--ytdl-format=worst", "--demuxer-readahead-secs=0", "--demuxer-max-bytes=256KiB",
+        -- 原盘/4K 网络流的关键帧 seek 性能优化：缓存不能太小。
+        -- 之前 256KiB 会导致 MPEG-TS 每次 seek 反复二次寻址，单次 2.8～3s；
+        -- 4MiB + 2s 流缓存实测降到 0.6～0.8s，而且内存占用很低。
+        "--ytdl-format=worst", "--cache=yes", "--cache-secs=2",
+        "--demuxer-readahead-secs=0", "--demuxer-max-bytes=4MiB",
         "--vd-lavc-skiploopfilter=all", "--vd-lavc-software-fallback=1", "--vd-lavc-fast", "--hwdec="..(options.hwdec and "auto-copy" or "no"),
         "--vf="..vf_string(filters_all, true),
         "--sws-scaler=fast-bilinear",
@@ -552,10 +589,15 @@ local function spawn(time)
     spawned = true
     spawn_waiting = true
     -- 子进程以 --start=<time> 打开，首帧就是该位置（关键帧）画面。
-    -- 记录为已请求目标，避免同一位置重复 seek；管道就绪后若有新目标会补发。
+    -- 把这次启动当作一次在途请求，帧回来前不叠发新的 seek。
+    if type(time) ~= "number" then time = tonumber(time) or 0 end
     last_requested_target = time
-    last_requested_mode = "keyframes"
-    last_request_tick = pump_tick - SEEK_MIN_TICKS
+    last_completed_target = nil
+    last_completed_mode = nil
+    inflight_target = time
+    inflight_mode = "keyframes"
+    inflight_start_tick = pump_tick
+    last_request_tick = pump_tick
     target_stable_tick = pump_tick
     last_exact_target = nil
 
@@ -648,6 +690,12 @@ end
 
 local function draw(w, h, script)
     if not w or not show_thumbnail then return end
+    -- 0 秒预墨帧可能正好是片头黑场，在对位置悬停时不用它当占位；
+    -- 其余已完成的真实影片帧在等待新目标帧期间可以跟随鼠标移动。
+    if last_completed_target ~= nil and last_completed_target <= 0.5
+        and (last_seek_time or 0) > 5 then
+        return
+    end
     if x ~= nil then
         local scale_w, scale_h = options.scale_factor ~= 1 and (w * options.scale_factor) or nil, options.scale_factor ~= 1 and (h * options.scale_factor) or nil
         if pre_0_30_0 then
@@ -706,6 +754,93 @@ local function move_file(from, to)
     os.rename(from, to)
 end
 
+-- 解析代理播放 URL（.../api/v1/playvideo/<guid>?session=...&sourceIndex=...）。
+local function proxy_preview_parts()
+    local p = mp.get_property("path") or properties["path"] or ""
+    local base, guid, session = p:match("^(https?://[^/]+)/api/v1/playvideo/([^%?]+)%?session=([^&]+)")
+    if not base then return nil end
+    local src = p:match("[&%?]sourceIndex=(%d+)") or "0"
+    return base, guid, session, src
+end
+
+local function web_preview_failed(reason)
+    web_inflight = false
+    web_failures = web_failures + 1
+    dbg("web preview failed %d: %s", web_failures, tostring(reason))
+    if web_failures >= 2 then
+        if web_mode ~= false then
+            web_mode = false
+            mp.msg.warn("服务端预览接口不可用，回退本地缩略图进程")
+            -- 回退：预热本地缩略图子进程
+            if not spawned and not disabled then
+                spawn(0)
+                if file_timer and not file_timer:is_enabled() then file_timer:resume() end
+            end
+        end
+    else
+        web_next_try_tick = pump_tick + 8
+    end
+end
+
+-- 向本地代理请求服务端实时预览帧（WebP 已在代理侧解码为 320x180 BGRA）。
+-- 返回 true 表示请求已发出；结果通过异步回调写入缓存并绘制。
+local function start_web_preview(target)
+    if web_mode == false or web_inflight then return false end
+    local base, guid, session, src = proxy_preview_parts()
+    if not base then
+        web_mode = false
+        return false
+    end
+    -- 与官方 fnOS 前端一致：按 4 秒桶请求，缓存命中率高且足够精细。
+    local bucket = math.floor((tonumber(target) or 0) / 4) * 4
+    local url = string.format("%s/api/v1/preview/%s?session=%s&timestamp=%d&w=320&sourceIndex=%s",
+        base, guid, session, bucket, src)
+    local tmp = options.thumbnail .. ".web"
+    web_seq = web_seq + 1
+    local seq = web_seq
+    web_inflight = true
+    web_mode = true
+    mp.command_native_async({
+        name = "subprocess",
+        args = {"curl", "-fsS", "--connect-timeout", "3", "--max-time", "25", "-o", tmp, url},
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+    }, function(success, result)
+        if seq ~= web_seq then return end
+        if not success or (result and result.status and result.status ~= 0) then
+            local err = "curl failed"
+            if result and result.stderr then err = err .. ": " .. tostring(result.stderr) end
+            web_preview_failed(err)
+            return
+        end
+        local finfo = mp.utils.file_info(tmp)
+        if not finfo or finfo.size ~= 320 * 180 * 4 then
+            web_preview_failed("invalid frame size")
+            return
+        end
+        web_inflight = false
+        web_failures = 0
+        web_mode = true
+        web_last_bucket = bucket
+        last_requested_target = target
+        last_completed_target = (bucket == 0 and target > 5) and 0.6 or bucket
+        last_completed_mode = "web"
+        discard_stale = false
+        move_file(tmp, options.thumbnail .. ".bgra")
+        real_w, real_h = 320, 180
+        if last_real_w ~= 320 or last_real_h ~= 180 then
+            last_real_w, last_real_h = 320, 180
+            info(320, 180)
+        end
+        dbg("web preview accepted target=%.3f bucket=%.0f", target, bucket)
+        if show_thumbnail then
+            draw(real_w, real_h, script_name)
+        end
+    end)
+    return true
+end
+
 -- 每次 uosc 悬停移动都会调用 thumb() 更新 last_seek_time。
 -- 旧实现把 seek 放在“80ms 防抖”里：鼠标持续移动时计时器不断被重置，
 -- 全程不会发出请求，停手后才发精确 seek，4K/网络源又要数秒才出帧，
@@ -725,48 +860,101 @@ end
 
 local function send_seek(target, mode)
     if not target or not spawned then return false end
-    local ok = run(string.format("async seek %.3f %s", target, mode))
+    if inflight_target ~= nil then return false end
+    local flag = mode == "exact" and "absolute+exact" or "absolute+keyframes"
+    local ok = run(string.format("async seek %.3f %s", target, flag))
+    if ok then
+        inflight_target = target
+        inflight_mode = mode
+        inflight_start_tick = pump_tick
+        last_requested_target = target
+        last_request_tick = pump_tick
+        if mode == "keyframes" then
+            target_stable_tick = pump_tick
+            last_exact_target = nil
+        end
+    end
     dbg("send_seek %.3f %s ok=%s", target, mode, tostring(ok))
     return ok
 end
 
 local function pump_seek()
     if disabled or not show_thumbnail or last_seek_time == nil then return end
+
+    -- 优先走 fnOS 服务端实时预览（鼠标移动中可连续请求，毫秒级出新帧）。
+    if web_mode ~= false and proxy_preview_parts() then
+        if web_inflight then return end
+        if pump_tick < web_next_try_tick then return end
+        local target = last_seek_time
+        local bucket = math.floor(target / 4) * 4
+        if web_last_bucket == bucket and last_completed_target ~= nil then
+            -- 同一 4 秒桶内容不变，仅位置由 draw_timer 跟随
+            return
+        end
+        if start_web_preview(target) then return end
+    elseif web_mode == nil and proxy_preview_parts() then
+        return
+    end
+
     if not spawned then
-        spawn(last_seek_time)
+        -- 从 0 秒拉起最快（原盘大文件直接 --start=目标时间可能要数秒到一分钟）；
+        -- 预墨帧回来后再 seek 到悬停位置。
+        spawn(0)
         if not file_timer:is_enabled() then file_timer:resume() end
         return
     end
 
     local target = last_seek_time
+
+    -- 精确校正只是锦上添花：用户又移动了就直接取消它，改追最新关键帧。
+    if inflight_target ~= nil and inflight_mode == "exact" and target ~= inflight_target then
+        inflight_target = nil
+        inflight_mode = nil
+        last_request_tick = -1000
+        if send_seek(target, "keyframes") then
+            dbg("cancel exact -> target %.3f (tick %d)", target, pump_tick)
+        end
+        return
+    end
+
+    -- 超时兜底：很久都没有出帧（管道异常/源无响应）才重发最新位置。
+    if inflight_target ~= nil and pump_tick - inflight_start_tick >= SEEK_STALL_TICKS then
+        dbg("seek stalled target=%.3f mode=%s age=%d", inflight_target, tostring(inflight_mode), pump_tick - inflight_start_tick)
+        inflight_target = nil
+        inflight_mode = nil
+        last_request_tick = -1000
+        if send_seek(target, "keyframes") then
+            dbg("retry target %.3f (tick %d)", target, pump_tick)
+        end
+        return
+    end
+
+    -- 有请求在途：必须等它完成，不能打断（慢源上打断等于永远不出帧）。
+    if inflight_target ~= nil then return end
+
     if target ~= last_requested_target then
-        -- 目标变化：按节拍追最新位置（不等待上一帧完成，async seek 会取消旧目标）。
+        -- 目标变化：按节拍追最新位置。
         if pump_tick - last_request_tick >= SEEK_MIN_TICKS then
-            if send_seek(target, "absolute+keyframes") then
-                last_requested_target = target
-                last_requested_mode = "keyframes"
-                last_request_tick = pump_tick
-                target_stable_tick = pump_tick
-                last_exact_target = nil
+            if send_seek(target, "keyframes") then
                 dbg("target %.3f (tick %d)", target, pump_tick)
             else
-                -- 管道尚未就绪：按节拍重试，避免每 tick 空转
+                -- 管道尚未就绪：按节拍重试，避免每 tick 空转。
                 last_request_tick = pump_tick
             end
         end
         return
     end
 
-    -- 目标未变：停住后追加精确校正（只在关键帧阶段做过一次）。
+    -- 目标未变、关键帧帧已显示且源足够快：停住 300ms 后追加一次精确校正。
     if options.exact_seek
-        and last_requested_mode == "keyframes"
+        and last_completed_target == target
+        and last_completed_mode == "keyframes"
         and last_exact_target ~= target
+        and (latency_ticks == nil or latency_ticks <= EXACT_MAX_LATENCY_TICKS)
         and pump_tick - target_stable_tick >= EXACT_REFINE_TICKS
     then
-        if send_seek(target, "absolute+exact") then
-            last_requested_mode = "exact"
+        if send_seek(target, "exact") then
             last_exact_target = target
-            last_request_tick = pump_tick
             dbg("refine exact %.3f (tick %d)", target, pump_tick)
         else
             target_stable_tick = pump_tick
@@ -778,7 +966,7 @@ local function on_seek_tick()
     pump_tick = pump_tick + 1
     pump_seek()
 end
-local seek_pump = mp.add_periodic_timer(0.025, on_seek_tick)
+local seek_pump = mp.add_periodic_timer(0.015, on_seek_tick)
 seek_pump:kill()
 
 local function check_new_thumb()
@@ -793,15 +981,37 @@ local function check_new_thumb()
     spawn_waiting = false
     local w, h = real_res(effective_w, effective_h, finfo.size)
     if w then -- only accept valid thumbnails（尺寸不符的残帧会被丢弃，等下一帧完整输出）
-        -- 离开进度条后上一轮请求可能还有一帧在路上：如果当前悬停目标
-        -- 还没发送给子进程且与上一轮目标不同，这一帧就是旧位置的，直接丢弃。
-        if discard_stale and last_requested_target ~= last_seek_time then
+        -- 收到完整帧即视为在途请求完成（无论随后是否因离开进度条而丢弃）。
+        local done_target = inflight_target
+        local done_mode = inflight_mode
+        local done_started = inflight_start_tick
+        if done_target ~= nil then
+            inflight_target = nil
+            inflight_mode = nil
+            if done_mode == "keyframes" then
+                local lat = pump_tick - done_started
+                if lat < 1 then lat = 1 end
+                if latency_ticks then
+                    latency_ticks = latency_ticks * 0.7 + lat * 0.3
+                else
+                    latency_ticks = lat
+                end
+                target_stable_tick = pump_tick
+            end
+            last_completed_target = done_target
+            last_completed_mode = done_mode
+        end
+        dbg("frame accepted target=%.3f requested=%.3f mode=%s latency=%s", done_target or -1, last_requested_target or -1, tostring(done_mode), latency_ticks and string.format("%.0f", latency_ticks) or "?")
+        -- 刚重新进入进度条时，上一轮遗留的旧目标帧只丢弃一次；
+        -- 之后无论鼠标怎么移动，新完成的帧都要接收并绘制，
+        -- 否则连续拖动时会被反复丢弃，画面永远不更新。
+        if show_thumbnail and discard_stale and last_requested_target ~= last_seek_time then
+            discard_stale = false
             os.remove(tmp)
             return false
         end
         discard_stale = false
         move_file(tmp, options.thumbnail..".bgra")
-        dbg("frame accepted target=%.3f requested=%.3f mode=%s", last_seek_time or -1, last_requested_target or -1, tostring(last_requested_mode))
         real_w, real_h = w, h
         if real_w and (real_w ~= last_real_w or real_h ~= last_real_h) then
             last_real_w, last_real_h = real_w, real_h
@@ -824,7 +1034,13 @@ end)
 file_timer:kill()
 
 local function clear()
-    file_timer:kill()
+    -- 若有请求在途，保留 file_timer 直到它完成并更新缓存（draw 会自动隐藏）；
+    -- 否则停止 60Hz 轮询。
+    if inflight_target == nil then
+        file_timer:kill()
+    elseif not file_timer:is_enabled() then
+        file_timer:resume()
+    end
     seek_pump:kill()
     draw_timer:kill()
     if options.quit_after_inactivity > 0 then
@@ -848,6 +1064,39 @@ local function clear()
     end
 end
 
+-- 后台预取：非悬停状态下把缩略图缓存刷新到当前播放位置附近。
+-- 这样首次悬停就能显示与正在观看内容相关的真实画面，而不是片头黑帧；
+-- 对慢速原盘流（单次 seek 数秒）尤其重要。
+local prefetch_timer = mp.add_periodic_timer(0.5, function()
+    if disabled or show_thumbnail then return end
+    local pos = mp.get_property_number("time-pos", 0) or 0
+    local duration = mp.get_property_number("duration", 0) or 0
+    if pos <= 0.5 or duration <= 0 then return end
+    if web_mode ~= false and proxy_preview_parts() then
+        if web_inflight or pump_tick < web_next_try_tick then return end
+        local bucket = math.floor(pos / 4) * 4
+        if last_completed_target ~= nil and math.abs(pos - last_completed_target) < PREFETCH_DISTANCE then
+            return
+        end
+        if web_last_bucket == bucket then return end
+        if start_web_preview(pos) then
+            dbg("web prefetch current %.3f bucket=%.0f", pos, bucket)
+        end
+        return
+    end
+    if not spawned or inflight_target ~= nil then return end
+    if last_completed_target ~= nil and math.abs(pos - last_completed_target) < PREFETCH_DISTANCE then
+        return
+    end
+    if last_requested_target ~= nil and math.abs(pos - last_requested_target) < PREFETCH_DISTANCE then
+        return
+    end
+    if send_seek(pos, "keyframes") then
+        dbg("prefetch current %.3f (tick %d)", pos, pump_tick)
+        if not file_timer:is_enabled() then file_timer:resume() end
+    end
+end)
+
 local function quit()
     activity_timer:kill()
     if show_thumbnail then
@@ -857,6 +1106,8 @@ local function quit()
     run("quit")
     spawned = false
     last_requested_target = nil
+    inflight_target = nil
+    inflight_mode = nil
     -- 不重置 real_w/real_h：保留上一帧的尺寸，子进程重新拉起期间
     -- 仍可先把旧帧画出来，避免预览区域变成空白。
     clear()
@@ -922,12 +1173,15 @@ local function watch_changes()
     local full_vf = vf_string(filters_all, true)
     local rotate = properties["video-rotate"] or 0
 
+    local first_run = not initialised
+    initialised = true
+
     local resized = old_w ~= effective_w or
         old_h ~= effective_h or
         (last_rotate % 180) ~= (rotate % 180) or
         par ~= last_par or last_crop ~= properties["video-crop"]
 
-    if resized then
+    if resized or first_run then
         last_rotate = rotate
         info(effective_w, effective_h)
     elseif last_has_vid ~= has_vid and has_vid ~= 0 then
@@ -967,10 +1221,17 @@ local function watch_changes()
     last_crop = properties["video-crop"]
     last_has_vid = has_vid
 
-    if not spawned and not disabled and options.spawn_first and resized then
-        spawn(mp.get_property_number("time-pos", 0))
-        last_full_vf = full_vf
-        file_timer:resume()
+    -- 首次进入该文件时无条件预墨（以前依赖 resized 变化，16:9 的 4K 源
+    -- 默认 320x180 与计算值相同，resized=false 导致 spawn_first 永不触发，
+    -- 首次悬停才冷启动子进程，原盘/网络源要等很久甚至看不到预览）。
+    if not spawned and not disabled and options.spawn_first and (resized or first_run) then
+        -- 代理播放优先由 fnOS 服务端预览接口提供缩略图，不再预墨 4K 本地子进程；
+        -- 只有确认服务端接口不可用（web_mode=false）后才启动本地子进程。
+        if not (proxy_preview_parts() and web_mode ~= false) then
+            spawn(0)
+            last_full_vf = full_vf
+            file_timer:resume()
+        end
     end
 end
 
@@ -1034,11 +1295,22 @@ local function file_load()
     last_tone_mapping = nil
     last_seek_time = nil
     last_requested_target = nil
-    last_requested_mode = nil
+    last_completed_target = nil
+    last_completed_mode = nil
+    inflight_target = nil
+    inflight_mode = nil
+    latency_ticks = nil
     last_exact_target = nil
+    initialised = false
     last_request_tick = -1000
     target_stable_tick = pump_tick
     discard_stale = false
+    -- 取消旧文件仍在途的服务端预览回调；关闭失败回退后的 web_mode 保持不变
+    web_seq = web_seq + 1
+    web_inflight = false
+    web_last_bucket = nil
+    web_failures = 0
+    web_next_try_tick = 0
     if info_timer then
         info_timer:kill()
         info_timer = nil

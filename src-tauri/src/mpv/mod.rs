@@ -469,6 +469,8 @@ const MANAGED_CONFIG_FILES: &[&str] = &[
     "scripts/fntv_winmax.lua",
     // 自定义脚本：起播续播定位（避免 --start 影响后续切集）
     "scripts/fntv_resume.lua",
+    // 自定义脚本：字幕轨道记忆与中文字幕自动选择（按 itemGuid 持久化）
+    "scripts/fntv_tracks.lua",
     // 改过最大化按钮行为，必须随版本覆盖，否则升级无效
     "scripts/uosc/elements/TopBar.lua",
     // 暂停时中央显示大播放按钮（改过图标与样式）
