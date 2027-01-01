@@ -51,7 +51,13 @@ local options = {
     direct_io = false,
 
     -- Custom path to the mpv executable
-    mpv_path = "mpv"
+    mpv_path = "mpv",
+
+    -- After the cursor rests on one position, refine the keyframe preview to the exact frame
+    exact_seek = true,
+
+    -- Print seek lifecycle to mpv log ("all=v" / "thumbfast=debug") for troubleshooting
+    debug = false
 }
 
 mp.utils = require "mp.utils"
@@ -150,6 +156,22 @@ local x, y
 local last_x, last_y
 
 local last_seek_time
+-- 缩略图 seek 调度：
+--   mpv 的播放时间/系统时间在暂停时会停住，不能拿它做节流；
+--   这里用周期性定时器的 tick 计数（每 tick 25ms，与播放状态无关）。
+local pump_tick = 0
+local last_request_tick = -1000
+local last_requested_target = nil
+local last_requested_mode = nil  -- "keyframes" | "exact"
+local target_stable_tick = 0
+local last_exact_target = nil
+-- clear() 之后丢弃上一轮悬停遗留的未读输出帧，避免再次悬停时先闪一下旧位置画面。
+local discard_stale = false
+-- 连续移动时的最小 seek 间隔：3 tick ≈ 75ms（约 13 帧/秒）。
+local SEEK_MIN_TICKS = 3
+-- 悬停停住后多久追加一次精确 seek 校正（12 tick ≈ 300ms）。
+-- 先出关键帧保证跟手，停住后再悄悄校正到准确时间。
+local EXACT_REFINE_TICKS = 12
 
 local effective_w, effective_h = options.max_width, options.max_height
 local real_w, real_h
@@ -166,8 +188,7 @@ local filters_all = {["hflip"]=true, ["vflip"]=true, ["lavfi-crop"]=true, ["crop
 local tone_mappings = {["none"]=true, ["clip"]=true, ["linear"]=true, ["gamma"]=true, ["reinhard"]=true, ["hable"]=true, ["mobius"]=true}
 local last_tone_mapping
 
-local last_vf_reset = ""
-local last_vf_runtime = ""
+local last_full_vf = ""
 
 local last_rotate = 0
 
@@ -181,8 +202,6 @@ local has_vid = 0
 
 local file_timer
 local file_check_period = 1/60
-
-local allow_fast_seek = true
 
 local client_script = [=[
 #!/usr/bin/env bash
@@ -347,6 +366,13 @@ local function vf_string(filters, full)
         end
     end
 
+    -- 先缩到缩略图尺寸再做 HDR 色调映射：
+    -- 以前把 zscale/tonemap 放在 4K 全分辨率上执行，4K HDR 每出一帧要多花
+    -- 数百毫秒到数秒 CPU 时间。现在只在小图上做，出帧速度接近 SDR 源。
+    if full then
+        vf = vf.."scale=w="..effective_w..":h="..effective_h..par..",pad=w="..effective_w..":h="..effective_h..":x=-1:y=-1,"
+    end
+
     if (full and options.tone_mapping ~= "no") or options.tone_mapping == "auto" then
         if properties["video-params"] and properties["video-params"]["primaries"] == "bt.2020" then
             local tone_mapping = options.tone_mapping
@@ -365,7 +391,7 @@ local function vf_string(filters, full)
     end
 
     if full then
-        vf = vf.."scale=w="..effective_w..":h="..effective_h..par..",pad=w="..effective_w..":h="..effective_h..":x=-1:y=-1,format=bgra"
+        vf = vf.."format=bgra"
     end
 
     return vf
@@ -435,6 +461,7 @@ local function remove_thumbnail_files()
         file_bytes = 0
     end
     os.remove(options.thumbnail)
+    os.remove(options.thumbnail..".tmp")
     os.remove(options.thumbnail..".bgra")
 end
 
@@ -476,9 +503,11 @@ local function spawn(time)
         mpv_path, "--no-config", "--msg-level=all=no", "--idle", "--pause", "--keep-open=always", "--really-quiet", "--no-terminal",
         "--load-scripts=no", "--osc=no", "--ytdl=no", "--load-stats-overlay=no", "--load-osd-console=no", "--load-auto-profiles=no",
         "--edition="..(properties["edition"] or "auto"), "--vid="..(vid or "auto"), "--no-sub", "--no-audio",
-        "--start="..time, allow_fast_seek and "--hr-seek=no" or "--hr-seek=yes",
-        "--ytdl-format=worst", "--demuxer-readahead-secs=0", "--demuxer-max-bytes=128KiB",
-        "--vd-lavc-skiploopfilter=all", "--vd-lavc-software-fallback=1", "--vd-lavc-fast", "--vd-lavc-threads=2", "--hwdec="..(options.hwdec and "auto" or "no"),
+        -- 全程只做关键帧 seek（预览不需要逐帧精确）：
+        -- 4K 网络源上精确 seek 单次要数秒，而关键帧已足够表达时间点画面。
+        "--start="..time, "--hr-seek=no",
+        "--ytdl-format=worst", "--demuxer-readahead-secs=0", "--demuxer-max-bytes=256KiB",
+        "--vd-lavc-skiploopfilter=all", "--vd-lavc-software-fallback=1", "--vd-lavc-fast", "--hwdec="..(options.hwdec and "auto-copy" or "no"),
         "--vf="..vf_string(filters_all, true),
         "--sws-scaler=fast-bilinear",
         "--video-rotate="..last_rotate,
@@ -522,6 +551,13 @@ local function spawn(time)
 
     spawned = true
     spawn_waiting = true
+    -- 子进程以 --start=<time> 打开，首帧就是该位置（关键帧）画面。
+    -- 记录为已请求目标，避免同一位置重复 seek；管道就绪后若有新目标会补发。
+    last_requested_target = time
+    last_requested_mode = "keyframes"
+    last_request_tick = pump_tick - SEEK_MIN_TICKS
+    target_stable_tick = pump_tick
+    last_exact_target = nil
 
     subprocess(args, true,
         function(success, result)
@@ -569,18 +605,19 @@ local function spawn(time)
 end
 
 local function run(command)
-    if not spawned then return end
+    if not spawned then return false end
 
     if options.direct_io then
         local hPipe = winapi.C.CreateFileW(winapi.socket_wc, winapi.GENERIC_WRITE, 0, nil, winapi.OPEN_EXISTING, winapi._createfile_pipe_flags, nil)
         if hPipe ~= winapi.INVALID_HANDLE_VALUE then
             local buf = command .. "\n"
             winapi.C.SetNamedPipeHandleState(hPipe, winapi.PIPE_NOWAIT, nil, nil)
-            winapi.C.WriteFile(hPipe, buf, #buf + 1, winapi._lpNumberOfBytesWritten, nil)
+            local written = winapi.C.WriteFile(hPipe, buf, #buf + 1, winapi._lpNumberOfBytesWritten, nil)
             winapi.C.CloseHandle(hPipe)
+            return written and true or false
         end
 
-        return
+        return false
     end
 
     local command_n = command.."\n"
@@ -596,7 +633,7 @@ local function run(command)
         end
     elseif pre_0_33_0 then
         subprocess({"/usr/bin/env", "sh", "-c", "echo '" .. command .. "' | socat - " .. options.socket})
-        return
+        return true
     elseif not file then
         file = io.open(options.socket, "r+")
     end
@@ -604,7 +641,9 @@ local function run(command)
         file_bytes = file:seek("end")
         file:write(command_n)
         file:flush()
+        return true
     end
+    return false
 end
 
 local function draw(w, h, script)
@@ -621,6 +660,15 @@ local function draw(w, h, script)
         mp.commandv("script-message-to", script, "thumbfast-render", json)
     end
 end
+
+-- 鼠标移动时最多 30fps 重绘 overlay：overlay-add 每次都会重新读取
+-- 320x180 的 .bgra 并上传纹理，按 60fps 跟随会造成明显卡顿/闪烁。
+local draw_timer = mp.add_timeout(1/30, function()
+    if show_thumbnail and real_w then
+        draw(real_w, real_h, script_name)
+    end
+end)
+draw_timer:kill()
 
 local function real_res(req_w, req_h, filesize)
     local count = filesize / 4
@@ -658,39 +706,80 @@ local function move_file(from, to)
     os.rename(from, to)
 end
 
-local function seek(fast)
-    if last_seek_time then
-        run("async seek " .. last_seek_time .. (fast and " absolute+keyframes" or " absolute+exact"))
+-- 每次 uosc 悬停移动都会调用 thumb() 更新 last_seek_time。
+-- 旧实现把 seek 放在“80ms 防抖”里：鼠标持续移动时计时器不断被重置，
+-- 全程不会发出请求，停手后才发精确 seek，4K/网络源又要数秒才出帧，
+-- 于是表现为预览一直停在旧画面。
+--
+-- 新调度：
+--   1) 鼠标移动中按固定节拍（约 13 次/秒）向子进程发 absolute+keyframes，
+--      mpv 的 async seek 会取消上一次未完成的 seek，始终追最新位置；
+--      关键帧 seek 只需解一帧，远程 4K 也能连续刷新。
+--   2) 鼠标在同一位置停住约 300ms 后，再追加一次 absolute+exact 校正，
+--      在不牺牲跟手速度的前提下把画面精确到悬停时间点。
+local function dbg(fmt, ...)
+    if options.debug then
+        mp.msg.info(string.format(fmt, ...))
     end
 end
 
-local seek_period = 3/60
-local seek_period_counter = 0
-local seek_timer
-seek_timer = mp.add_periodic_timer(seek_period, function()
-    if seek_period_counter == 0 then
-        seek(allow_fast_seek)
-        seek_period_counter = 1
-    else
-        if seek_period_counter == 2 then
-            if allow_fast_seek then
-                seek_timer:kill()
-                seek()
+local function send_seek(target, mode)
+    if not target or not spawned then return false end
+    local ok = run(string.format("async seek %.3f %s", target, mode))
+    dbg("send_seek %.3f %s ok=%s", target, mode, tostring(ok))
+    return ok
+end
+
+local function pump_seek()
+    if disabled or not show_thumbnail or last_seek_time == nil then return end
+    if not spawned then
+        spawn(last_seek_time)
+        if not file_timer:is_enabled() then file_timer:resume() end
+        return
+    end
+
+    local target = last_seek_time
+    if target ~= last_requested_target then
+        -- 目标变化：按节拍追最新位置（不等待上一帧完成，async seek 会取消旧目标）。
+        if pump_tick - last_request_tick >= SEEK_MIN_TICKS then
+            if send_seek(target, "absolute+keyframes") then
+                last_requested_target = target
+                last_requested_mode = "keyframes"
+                last_request_tick = pump_tick
+                target_stable_tick = pump_tick
+                last_exact_target = nil
+                dbg("target %.3f (tick %d)", target, pump_tick)
+            else
+                -- 管道尚未就绪：按节拍重试，避免每 tick 空转
+                last_request_tick = pump_tick
             end
-        else seek_period_counter = seek_period_counter + 1 end
+        end
+        return
     end
-end)
-seek_timer:kill()
 
-local function request_seek()
-    if seek_timer:is_enabled() then
-        seek_period_counter = 0
-    else
-        seek_timer:resume()
-        seek(allow_fast_seek)
-        seek_period_counter = 1
+    -- 目标未变：停住后追加精确校正（只在关键帧阶段做过一次）。
+    if options.exact_seek
+        and last_requested_mode == "keyframes"
+        and last_exact_target ~= target
+        and pump_tick - target_stable_tick >= EXACT_REFINE_TICKS
+    then
+        if send_seek(target, "absolute+exact") then
+            last_requested_mode = "exact"
+            last_exact_target = target
+            last_request_tick = pump_tick
+            dbg("refine exact %.3f (tick %d)", target, pump_tick)
+        else
+            target_stable_tick = pump_tick
+        end
     end
 end
+
+local function on_seek_tick()
+    pump_tick = pump_tick + 1
+    pump_seek()
+end
+local seek_pump = mp.add_periodic_timer(0.025, on_seek_tick)
+seek_pump:kill()
 
 local function check_new_thumb()
     -- the slave might start writing to the file after checking existance and
@@ -703,9 +792,16 @@ local function check_new_thumb()
     if not finfo then return false end
     spawn_waiting = false
     local w, h = real_res(effective_w, effective_h, finfo.size)
-    if w then -- only accept valid thumbnails
+    if w then -- only accept valid thumbnails（尺寸不符的残帧会被丢弃，等下一帧完整输出）
+        -- 离开进度条后上一轮请求可能还有一帧在路上：如果当前悬停目标
+        -- 还没发送给子进程且与上一轮目标不同，这一帧就是旧位置的，直接丢弃。
+        if discard_stale and last_requested_target ~= last_seek_time then
+            os.remove(tmp)
+            return false
+        end
+        discard_stale = false
         move_file(tmp, options.thumbnail..".bgra")
-
+        dbg("frame accepted target=%.3f requested=%.3f mode=%s", last_seek_time or -1, last_requested_target or -1, tostring(last_requested_mode))
         real_w, real_h = w, h
         if real_w and (real_w ~= last_real_w or real_h ~= last_real_h) then
             last_real_w, last_real_h = real_w, real_h
@@ -729,7 +825,8 @@ file_timer:kill()
 
 local function clear()
     file_timer:kill()
-    seek_timer:kill()
+    seek_pump:kill()
+    draw_timer:kill()
     if options.quit_after_inactivity > 0 then
         if show_thumbnail or activity_timer:is_enabled() then
             activity_timer:kill()
@@ -738,6 +835,9 @@ local function clear()
     end
     last_seek_time = nil
     show_thumbnail = false
+    discard_stale = true
+    -- 下一次悬停应立即发送新目标，不受上一轮节流间隔影响。
+    last_request_tick = -1000
     last_x = nil
     last_y = nil
     if script_name then return end
@@ -756,11 +856,15 @@ local function quit()
     end
     run("quit")
     spawned = false
-    real_w, real_h = nil, nil
+    last_requested_target = nil
+    -- 不重置 real_w/real_h：保留上一帧的尺寸，子进程重新拉起期间
+    -- 仍可先把旧帧画出来，避免预览区域变成空白。
     clear()
 end
 
-activity_timer = mp.add_timeout(options.quit_after_inactivity, quit)
+-- quit_after_inactivity=0 表示常驻；mpv 的 timeout 不允许 0 秒，
+-- 这里用 1 小时占位，随后立即 kill。
+activity_timer = mp.add_timeout(options.quit_after_inactivity > 0 and options.quit_after_inactivity or 3600, quit)
 activity_timer:kill()
 
 local function thumb(time, r_x, r_y, script)
@@ -777,9 +881,15 @@ local function thumb(time, r_x, r_y, script)
 
     script_name = script
     if last_x ~= x or last_y ~= y or not show_thumbnail then
+        local first_show = not show_thumbnail
         show_thumbnail = true
         last_x, last_y = x, y
-        draw(real_w, real_h, script)
+        -- 首次出现立即绘制；之后跟随鼠标移动时限频重绘，避免卡顿。
+        if first_show then
+            draw(real_w, real_h, script)
+        elseif not draw_timer:is_enabled() then
+            draw_timer:resume()
+        end
     end
 
     if options.quit_after_inactivity > 0 then
@@ -789,11 +899,15 @@ local function thumb(time, r_x, r_y, script)
         activity_timer:resume()
     end
 
-    if time == last_seek_time then return end
+    if time == last_seek_time then
+        -- 同一位置可能只是鼠标微动：确保泵还在跑（例如首帧尚未绘制时）。
+        if show_thumbnail and not seek_pump:is_enabled() then seek_pump:resume() end
+        return
+    end
     last_seek_time = time
-    if not spawned then spawn(time) end
-    request_seek()
+    if not seek_pump:is_enabled() then seek_pump:resume() end
     if not file_timer:is_enabled() then file_timer:resume() end
+    pump_seek()
 end
 
 local function watch_changes()
@@ -805,12 +919,11 @@ local function watch_changes()
 
     calc_dimensions()
 
-    local vf_reset = vf_string(filters_reset)
+    local full_vf = vf_string(filters_all, true)
     local rotate = properties["video-rotate"] or 0
 
     local resized = old_w ~= effective_w or
         old_h ~= effective_h or
-        last_vf_reset ~= vf_reset or
         (last_rotate % 180) ~= (rotate % 180) or
         par ~= last_par or last_crop ~= properties["video-crop"]
 
@@ -823,28 +936,32 @@ local function watch_changes()
 
     if spawned then
         if resized then
-            -- mpv doesn't allow us to change output size
+            -- 只有输出尺寸/旋转/裁剪变化才需要重拉子进程（image2 不支持中途改尺寸）
             local seek_time = last_seek_time
             run("quit")
             clear()
             spawned = false
             spawn(seek_time or mp.get_property_number("time-pos", 0))
+            last_full_vf = full_vf
+            if seek_time then
+            end
             file_timer:resume()
         else
             if rotate ~= last_rotate then
                 run("set video-rotate "..rotate)
             end
-            local vf_runtime = vf_string(filters_runtime)
-            if vf_runtime ~= last_vf_runtime then
-                run("vf set "..vf_string(filters_all, true))
-                last_vf_runtime = vf_runtime
+            -- 色调映射等滤镜变化只做运行时 vf set，绝不重拉子进程：
+            -- HDR 元数据晚到时会改变 vf 字符串，旧逻辑把它当成“尺寸变化”，
+            -- 以 --start=time-pos 重开子进程并丢弃预热的连接。
+            if full_vf ~= last_full_vf then
+                run("vf set "..full_vf)
+                last_full_vf = full_vf
             end
         end
     else
-        last_vf_runtime = vf_string(filters_runtime)
+        last_full_vf = full_vf
     end
 
-    last_vf_reset = vf_reset
     last_rotate = rotate
     last_par = par
     last_crop = properties["video-crop"]
@@ -852,6 +969,7 @@ local function watch_changes()
 
     if not spawned and not disabled and options.spawn_first and resized then
         spawn(mp.get_property_number("time-pos", 0))
+        last_full_vf = full_vf
         file_timer:resume()
     end
 end
@@ -905,13 +1023,22 @@ end
 
 local function file_load()
     clear()
+    -- 先显式结束旧的缩略图子进程：playback_only 通常会随文件结束回收，
+    -- 但这里再确认一次，避免旧子进程继续写同一个输出文件造成串集。
+    run("quit")
+    spawned = false
     -- 切到新文件时才清理旧缩略图，避免显示上一集的画面
     remove_thumbnail_files()
-    spawned = false
     real_w, real_h = nil, nil
     last_real_w, last_real_h = nil, nil
     last_tone_mapping = nil
     last_seek_time = nil
+    last_requested_target = nil
+    last_requested_mode = nil
+    last_exact_target = nil
+    last_request_tick = -1000
+    target_stable_tick = pump_tick
+    discard_stale = false
     if info_timer then
         info_timer:kill()
         info_timer = nil
@@ -928,10 +1055,6 @@ local function shutdown()
         os.remove(options.socket)
         os.remove(options.socket..".run")
     end
-end
-
-local function on_duration(prop, val)
-    allow_fast_seek = (val or 30) >= 30
 end
 
 mp.observe_property("current-tracks/video", "native", function(name, value)
@@ -957,7 +1080,6 @@ mp.observe_property("video-crop", "native", update_property)
 mp.observe_property("path", "native", update_property)
 mp.observe_property("vid", "native", sync_changes)
 mp.observe_property("edition", "native", sync_changes)
-mp.observe_property("duration", "native", on_duration)
 
 mp.register_script_message("thumb", thumb)
 mp.register_script_message("clear", clear)

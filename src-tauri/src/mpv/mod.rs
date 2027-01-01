@@ -319,10 +319,27 @@ impl MpvManager {
         if let Some(tx) = self.cmd_tx.lock().unwrap().as_ref() {
             let _ = tx.send(serde_json::json!({ "command": ["quit"] }).to_string());
         }
-        // IPC 不可用时兜底强杀
         if let Some(mut child) = self.child.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            // 先给 mpv 一小段时间优雅退出：`quit` 会触发 Lua 脚本的 shutdown 事件，
+            // thumbfast 借此时机关闭常驻的缩略图子进程。之前的实现发出 quit 后
+            // 立刻强杀，脚本来不及清理，会导致缩略图 mpv 进程残留在后台。
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+            let mut exited = false;
+            while std::time::Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(_)) => {
+                        exited = true;
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    Err(_) => break,
+                }
+            }
+            if !exited {
+                // 超时或 IPC 不可用时兜底强杀
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
         self.item_guids.lock().unwrap().clear();
     }
